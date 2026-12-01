@@ -28,6 +28,23 @@ Team A's change is `20 * (result_A - p_A)`, where `result_A` is 1 for a win and 
 
 To trial the rule beside a live ladder, replay the same captain-picked rosters in a test environment or with the offline command below. Keep a stable match ID, UTC Unix timestamp and player IDs for each result. Compare the odds recorded before each game with its eventual winner. Verify that everyone on the same team received the same signed change, each player earned a rank after one game, and a retry of the same match left all eight ratings intact.
 
+### Solo badges
+
+A player shows Recruit until their first completed solo match. After that result, the badge follows the **rounded SR displayed on Discord**. The leaderboard orders players by their full-precision rating. The 350 SR starting point lies in the middle of Gold.
+
+| Solo badge | Displayed SR |
+| --- | ---: |
+| Bronze | Below 275 |
+| Silver | 275–324 |
+| Gold | 325–374 |
+| Diamond | 375–424 |
+| GrandMaster | 425–474 |
+| Celestial | 475–524 |
+| Eternity | 525–574 |
+| OneAboveAll | 575 and above |
+
+At the end of the 118-series replay, the previous 100-point bands put 43 of 50 players in Diamond. Applying the solo bands to the same final ratings gave 10 Silver, 32 Gold, 7 Diamond and 1 Celestial. The number of wins needed to reach a threshold depends on each match's pregame odds.
+
 ## Premade teams
 
 In the `team` namespace a premade team is one rated entity. Its estimate uses the joint Gaussian team-probit model described below. Public SR displays the posterior mean by default. Competitive rank requires 20 team games and `sigma <= 6`. The leaderboard shows provisional teams with their current SR. An existing premade season can continue when a new solo season starts.
@@ -51,7 +68,7 @@ previous application release, not a second selectable leaderboard.
 | Custom K | Multiplies updated mu but leaves sigma from a different posterior | Solo uses one payout scale per match. Premade teams use the joint update |
 | Scale mismatch | `elo > 1800/2100` checks use raw mu, normally around 25 | Removed from v2 entirely |
 | Placement | Tenth solo game/first premade game seeds a band midpoint with Diamond cap | Solo ranks start at game one. Premade qualification does not overwrite SR |
-| Rank gaps | Inclusive ranges leave 99.5, 199.5, etc. unmatched and return the highest rank | Floor-based continuous bands; 700+ remains highest |
+| Rank gaps | Inclusive ranges leave 99.5, 199.5, etc. unmatched and return the highest rank | Every displayed SR has a band. The top badge starts at 575 for solo and 700 for premade teams |
 | Solo result | Clears queue before rating; rates even when the clear's conditional write fails | v2 snapshot, receipt and queue transition in one transaction |
 | Player saves | Eight independent writes can partially succeed; conditional conflicts ignored | v2 never writes eight separate rating records |
 | Team result | Rates before clearing, with separate team status writes | Team snapshot, receipt, queue and both statuses committed together |
@@ -136,8 +153,8 @@ rank_index = clamp(floor(SR / 100), 0, 7)
 The leaderboard sorts on unrounded `SkillScore`, not stored/cumulative SR and
 not match count. Equal estimates share a position. Provisional/limited-evidence
 players remain visible after qualified players, without a competitive position.
-Qualification is at least 20 matches and sigma <=6. The original eight icons and
-0–99, 100–199, …, 700+ bands remain. No percentile quotas or forced tier occupancy.
+Premade qualification requires at least 20 matches and sigma <=6. Premade teams use
+the original eight icons and 100-point badge bands, with the highest starting at 700.
 The center/scale are presentation choices; calibrate them only with a reviewed
 season change, not to force someone into the top tier.
 

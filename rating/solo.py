@@ -1,9 +1,15 @@
 """One public rating per solo player and one pregame price for each 4v4 team."""
 
+from bisect import bisect_right
 from dataclasses import asdict, dataclass
 from math import isfinite, sqrt
 
-from rating.model import Drafting, SkillState, cdf, rank_for_sr
+from rating.model import Drafting, SkillState, cdf
+
+
+# Minimum displayed SR for Silver, Gold, Diamond, GrandMaster, Celestial,
+# Eternity and OneAboveAll. Lower ratings receive Bronze.
+SOLO_RANK_THRESHOLDS = (275, 325, 375, 425, 475, 525, 575)
 
 
 @dataclass
@@ -107,7 +113,7 @@ class SoloState(Drafting):
         played = player.games > 0
         return dict(
             mu=player.rating, sigma=sqrt(player.variance()), score=player.rating,
-            sr=sr, rank=rank_for_sr(sr), games=player.games, wins=player.wins,
+            sr=sr, rank=bisect_right(SOLO_RANK_THRESHOLDS, sr), games=player.games, wins=player.wins,
             losses=player.games - player.wins, last_played=player.last_played,
             delta=player.last_delta, eligible=played, status="Ranked" if played else "Unplayed",
             inactive=bool(played and now is not None and

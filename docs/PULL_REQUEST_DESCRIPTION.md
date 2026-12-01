@@ -22,11 +22,14 @@ The current bot compares each player’s hidden rating with the average hidden r
 
 With captains assigned, the six remaining picks follow A, B, B, A, A, B. Automatic team selection can also balance the eight queued players. Waitlists, map hosts and brackets remain available. The solo leaderboard shows SR, record and rank. Premade teams have a separate leaderboard and rating model with their own qualification rules. Solo results apply only to the eight players who participated. The scoring inputs are the rosters, their ratings and games played, and which team won. Individual kills and scoreboard stats do not enter the update.
 
-Each match has a stable ID. A DynamoDB transaction records the new ratings, a permanent match receipt and the queue update together. A duplicate report cannot award points a second time. The solo results card reads the recorded payout, including when a newer match has already changed someone’s SR. A bracket result rechecks the deciding votes before scoring. A result from an older lobby that lacks a saved forecast labels the odds as calculated at scoring. Discord message delivery is separate from the database transaction.
+Solo players show Recruit until they complete their first match. Then the badge uses the rounded SR on the card. Bronze is below 275, Silver is 275–324, Gold is 325–374, Diamond is 375–424, GrandMaster is 425–474, Celestial is 475–524, Eternity is 525–574 and OneAboveAll starts at 575. Premade teams continue to use their original 100-point bands.
+
+Each match has a stable ID. A DynamoDB transaction records the new ratings, a permanent match receipt and the queue update together. A duplicate report cannot award points a second time. The solo results card reads the recorded payout, including when a newer match has already changed someone's SR. A bracket result rechecks the deciding votes before scoring. A result from an older lobby that lacks a saved forecast labels the odds as calculated at scoring. Discord message delivery is separate from the database transaction.
 
 ## What was verified
 
 - Replayed **118 completed 4v4 series** from the October 31 reset and checked **all 944 player awards** against an independent calculation. The final match priced the winning team at **59.8%**, so all four would have received **+8** on the card. Across the replay, the eight players’ changes summed to zero each match.
+- Applied both sets of badge thresholds to the same 50 final solo ratings. The previous bands put 43 players in Diamond. The new solo bands gave 10 Silver, 32 Gold, 7 Diamond and 1 Celestial.
 - The test matrix runs on **Python 3.9 and 3.12**. It covers the scoring formula, newcomers, draft odds, leaderboard and waitlist displays, duplicate and conflicting results, bracket votes, replay validation and database transactions. The replay verifies the payouts on real rosters. Its forecast accuracy on this sample was about the same as predicting 50% for every match.
 - Production AWS permissions and a live Discord lobby still need verification in the owner’s environment.
 

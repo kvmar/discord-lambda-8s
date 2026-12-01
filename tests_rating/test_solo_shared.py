@@ -13,6 +13,31 @@ RED = ["e", "f", "g", "h"]
 
 
 class SoloSharedRatingTests(unittest.TestCase):
+    def test_solo_badges_use_rounded_public_sr_at_every_cutoff(self):
+        state = SoloState()
+        state.update(BLUE, RED, 100)
+        player = state.players["a"]
+        for rank, cutoff in enumerate((275, 325, 375, 425, 475, 525, 575), start=1):
+            for rating, expected_sr, expected_rank in (
+                (cutoff - .51, cutoff - 1, rank - 1),
+                (cutoff - .49, cutoff, rank),
+                (cutoff, cutoff, rank),
+            ):
+                with self.subTest(cutoff=cutoff, rating=rating):
+                    player.rating = rating
+                    view = state.summary("a")
+                    self.assertEqual((view["sr"], view["rank"]), (expected_sr, expected_rank))
+
+    def test_new_players_rank_as_gold_after_first_result_and_keep_badge_on_reload(self):
+        state = SoloState()
+        self.assertFalse(state.summary("a")["eligible"])
+        state.update(BLUE, RED, 100)
+        restored = SoloState.from_dict(json.loads(json.dumps(state.to_dict())))
+        for pid in BLUE + RED:
+            self.assertTrue(restored.summary(pid)["eligible"])
+            self.assertEqual(state.summary(pid)["rank"], 2)
+            self.assertEqual(restored.summary(pid), state.summary(pid))
+
     def test_first_match_counts_and_inactivity_never_changes_sr(self):
         state = SoloState()
         assert state.summary("a")["sr"] == 350

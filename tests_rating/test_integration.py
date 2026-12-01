@@ -58,6 +58,31 @@ def test_solo_leaderboard_ranks_new_player_by_public_rating_after_one_game(datab
     assert by_name['Skilled']['sr']>by_name['New']['sr']>by_name['Grinder']['sr']
 
 
+def test_first_solo_result_shows_gold_and_historical_card_keeps_saved_badge(database, match):
+    from core.LeaderboardManager import build_leaderboard_page
+    from core.QueueManager import generate_match_done_embed
+    from core.RatingService import commit_result
+    from dao.PlayerDao import PlayerDao, PlayerRecord
+
+    players = PlayerDao()
+    for pid in match.team_1 + match.team_2:
+        players.put_player(PlayerRecord(match.guild_id, pid, f"Player {pid}"))
+    store = database[1]
+    assert commit_result(match, "A", store)[0]
+    receipt = store.receipt(match.guild_id, match.match_id)
+    assert {row["rank"] for row in receipt["player_results"].values()} == {2}
+    page, _ = build_leaderboard_page(match.guild_id, 0)
+    assert page.desc.count("<:Gold:") == 8
+    card = generate_match_done_embed(match.team_1, match.team_2, match.guild_id, match, receipt)
+    assert card.desc.count("<:Gold:") == 8
+    assert "360 (+10)" in card.desc and "340 (-10)" in card.desc
+
+    previous = deepcopy(receipt)
+    previous["player_results"][match.team_1[0]]["rank"] = 3  # Diamond when this card was recorded.
+    historical = generate_match_done_embed(match.team_1, match.team_2, match.guild_id, match, previous)
+    assert "<:Diamond:1367281170613801101>Player 0 360 (+10)" in historical.desc
+
+
 def test_waitlist_shows_public_solo_sr_for_ranked_and_unplayed_members(database, match, monkeypatch):
     from commands import waitlist
     from dao.PlayerDao import PlayerRecord
