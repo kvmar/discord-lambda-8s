@@ -4,7 +4,8 @@
 
 See `docs/RATING_V2.md` for the audited rating architecture, assumptions, and
 migration/rollback procedure. The skill model is the only production rating
-system and requires a dedicated table. Old setup examples below are historical.
+system and shares the queue table by default. An existing dedicated ratings
+table can still be selected with `RATING_TABLE`. Old setup examples below are historical.
 Do not deploy or push changes
 unless the user authorizes it. Local verification is supported:
 

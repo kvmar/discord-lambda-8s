@@ -6,6 +6,9 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from rating.storage import storage_target
+from tools.validate_rating_storage import validate_table_description
+
 
 MANAGED_VARIABLES = ("APP_ID", "PUBLIC_KEY", "BOT_TOKEN", "BOT_ENV", "VENMO_TOKEN",
                      "RATING_TABLE", "RATING_SEASON", "RATING_SOLO_SEASON")
@@ -25,11 +28,20 @@ def merged_variables(configuration, supplied):
         value = result[name]
         if not value.strip() or value != value.strip() or len(value) > 64 or "#" in value:
             raise ValueError(f"{name} must be 1–64 characters, without # or outer whitespace")
-    if not result.get("RATING_TABLE"):
-        raise ValueError("Configure RATING_TABLE before deploying")
     if result.get("RATING_SYSTEM") not in (None, "", "v2"):
         raise ValueError("Remove the incompatible RATING_SYSTEM setting before deploying")
     return result
+
+
+def check_rating_storage(variables):
+    table_name, sort_key = storage_target(variables)
+    response = subprocess.run(
+        ["aws", "dynamodb", "describe-table", "--region", "us-east-1",
+         "--table-name", table_name, "--output", "json"],
+        check=True, stdout=subprocess.PIPE,
+    )
+    validate_table_description(json.loads(response.stdout), sort_key)
+    print(f"Validated {table_name} for ratings (guild_id, {sort_key}).")
 
 
 def updated_layers(current, published):
@@ -75,6 +87,7 @@ def deploy(function, supplied, layer=None, archive=None):
     variables = merged_variables(current, supplied)
     if current.get("Runtime") != "python3.9" or current.get("Architectures") != ["x86_64"]:
         raise ValueError("The dependency layer build requires a Python 3.9 x86_64 function")
+    check_rating_storage(variables)
     if layer is None:
         return  # Read-only preflight, before any deployment job publishes or registers.
     request = dict(FunctionName=function, RevisionId=current["RevisionId"],

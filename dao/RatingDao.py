@@ -1,8 +1,7 @@
 """Versioned snapshots and permanent result receipts, committed atomically.
 
-The dedicated rating table is required. Missing configuration never falls back
-to legacy SR. No infrastructure or migration is created at import/startup.
-Legacy player/team fields remain archival data for a previous-release rollback.
+Ratings share the queue table by default. An explicit RATING_TABLE preserves
+the dedicated-table layout used by earlier deployments.
 """
 import hashlib
 import json
@@ -15,6 +14,7 @@ from botocore.exceptions import ClientError
 
 from rating.model import SkillState
 from rating.state import outcome_fields, state_type
+from rating.storage import queue_logical_item, queue_storage_item, queue_storage_key, storage_target
 
 
 class RatingConflict(RuntimeError):
@@ -27,11 +27,10 @@ class ResultMismatch(ValueError):
 
 class RatingDao:
     def __init__(self, client=None, table_name=None, season=None):
-        self.table_name = table_name or os.environ.get("RATING_TABLE")
+        self.table_name, sort_key = storage_target(os.environ, table_name)
+        self.uses_queue_table = sort_key == "queue_id"
         self.season = season or os.environ.get("RATING_SEASON", "v2-1")
         self.solo_season = season or os.environ.get("RATING_SOLO_SEASON", self.season)
-        if not self.table_name:
-            raise ValueError("RATING_TABLE is required for skill ratings; configure the table before deployment. Legacy SR fallback is disabled.")
         if not self.season or len(self.season)>64 or "#" in self.season:
             raise ValueError("RATING_SEASON must be 1-64 characters without #")
         if not self.solo_season or len(self.solo_season)>64 or "#" in self.solo_season:
@@ -43,11 +42,20 @@ class RatingDao:
     def _encode(self, item):
         return {k:self.serializer.serialize(v) for k,v in item.items()}
 
+    def _rating_key(self, guild_id, record_id):
+        if self.uses_queue_table:
+            return queue_storage_key(guild_id, record_id)
+        return {"guild_id": guild_id, "record_id": record_id}
+
+    def _encode_rating(self, item):
+        return self._encode(queue_storage_item(item) if self.uses_queue_table else item)
+
     def _get(self,guild_id,record_id):
         from boto3.dynamodb.types import TypeDeserializer
         response=self.client.get_item(TableName=self.table_name,
-            Key=self._encode(dict(guild_id=guild_id,record_id=record_id)),ConsistentRead=True)
-        return {k:TypeDeserializer().deserialize(v) for k,v in response.get("Item",{}).items()}
+            Key=self._encode(self._rating_key(guild_id,record_id)),ConsistentRead=True)
+        item = {k:TypeDeserializer().deserialize(v) for k,v in response.get("Item",{}).items()}
+        return queue_logical_item(item) if item and self.uses_queue_table else item
 
     def snapshot_key(self, namespace):
         if namespace not in ("solo","team"):
@@ -135,10 +143,10 @@ class RatingDao:
         after=json.loads(json.dumps(queue_after.__dict__,default=set_default))
         after["version"]=int(queue_before.version)+1
         # Queue objects contain only integers/strings/lists; rating floats are in JSON payload.
-        writes=[{"Put":{"TableName":self.table_name,"Item":self._encode(receipt),
-                         "ConditionExpression":"attribute_not_exists(record_id)"}},
-                {"Put":{"TableName":self.table_name,"Item":self._encode(snapshot),
-                         "ConditionExpression":"#v = :v" if version else "attribute_not_exists(record_id)",
+        writes=[{"Put":{"TableName":self.table_name,"Item":self._encode_rating(receipt),
+                         "ConditionExpression":"attribute_not_exists(guild_id)"}},
+                {"Put":{"TableName":self.table_name,"Item":self._encode_rating(snapshot),
+                         "ConditionExpression":"#v = :v" if version else "attribute_not_exists(guild_id)",
                          **({"ExpressionAttributeNames":{"#v":"version"},"ExpressionAttributeValues":{":v":{"N":str(version)}}} if version else {})}},
                 {"Put":{"TableName":queue_table,"Item":self._encode(after),
                          "ConditionExpression":"#v = :v AND match_id = :m",
@@ -166,7 +174,7 @@ class RatingDao:
 
     def mark_notified(self,guild_id,match_id):
         self.client.update_item(TableName=self.table_name,
-            Key=self._encode(dict(guild_id=guild_id,record_id="MATCH#"+match_id)),
+            Key=self._encode(self._rating_key(guild_id,"MATCH#"+match_id)),
             UpdateExpression="SET notification_status = :s",
-            ConditionExpression="attribute_exists(record_id)",
+            ConditionExpression="attribute_exists(guild_id)",
             ExpressionAttributeValues={":s":{"S":"sent"}})

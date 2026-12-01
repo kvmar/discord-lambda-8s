@@ -7,8 +7,8 @@ Before opening the upstream PR, integrated Kumar's current master at
 (queue/result-channel repairs, numeric normalization, and map-host assignments).
 Development and validation used a local source snapshot. No production database,
 credentials, or historical match results were accessed during that work.
-Deploying this release uses the new SR system. Complete the migration steps below
-before deploying; repository publication alone is not a live deployment.
+Deploying this release activates the new SR system. The rollout below covers
+both a fresh season and an optional import of reviewed historical results.
 
 ## Solo 4v4
 
@@ -51,11 +51,11 @@ In the `team` namespace a premade team is one rated entity. Its estimate uses th
 
 `RATING_SYSTEM=legacy` is rejected. The former `v2` setting continues to select the namespace-specific rating rules.
 
-The dedicated `RATING_TABLE` is required. Both deployment workflows validate its
-existence, ACTIVE status, and String partition/sort keys before changing Lambda
-dependencies or source. Missing runtime configuration fails explicitly and never
-falls back to accumulated SR. Old rating fields are archival data for restoring a
-previous application release, not a second selectable leaderboard.
+Season standings and match receipts use the existing queue table by default.
+Both deployment workflows check the selected table's ACTIVE status and String
+partition/sort keys before changing Lambda dependencies or source. Installations
+with an existing dedicated `RATING_TABLE` can keep using it. Legacy player
+fields remain available when restoring a previous release.
 
 ## Confirmed audit findings
 
@@ -202,26 +202,37 @@ deliberate loss trading from genuine surprise wins using outcomes alone.
 1. Use a **test environment first**. Finish or cancel active lobbies and pause new
    lobbies and results until both Lambda configuration and code updates finish.
    Old buttons lack a match UUID and are intentionally rejected.
-2. Provision a dedicated DynamoDB table in `us-east-1` (the region used by the
-   existing queue/team DAOs), in the same account as those tables,
-   partition key `guild_id` (String), sort key `record_id` (String),
-   on-demand capacity. Do not enable TTL on receipts. Enable backup/PITR according
-   to the operator's normal policy. No infrastructure is created by this patch.
-3. Grant `dynamodb:GetItem`, `dynamodb:PutItem`, and `dynamodb:UpdateItem` on
-   the new rating table. The queue table also needs `dynamodb:ConditionCheckItem`
-   for bracket guards; result transactions require queue `PutItem` and team
-   `UpdateItem` alongside existing read permissions. AWS authorizes transactional
-   operations through these underlying actions, not a `TransactWriteItems` IAM
-   action. Scope permissions to the actual table ARNs. Existing leaderboard
-   queries and other bot permissions still apply. The deployment identity also
-   needs `dynamodb:DescribeTable` on the rating table, `lambda:GetFunction` and
+2. For a first rollout, leave `RATING_TABLE` unset in both the target Lambda
+   and GitHub environment. The bot uses the existing `QueueTable` in DEV and
+   `QueueTableProd` in PROD, in `us-east-1`. A lobby keeps its real Discord
+   `guild_id`. Rating records instead use `guild_id = RATING#<guild ID>` and
+   `queue_id = STATE#<season>#<namespace>` or `MATCH#<match ID>`. This keeps
+   ordinary queues, brackets and rating records in distinct partitions. Rating
+   records omit the queue's `expiry` field so receipts survive normal lobby
+   expiration. When cleaning up lobbies, target their real guild partition.
+   Clearing the entire queue table would also erase the standings and receipts.
+
+   An installation already using a dedicated table should retain its
+   `RATING_TABLE` setting. That layout uses the real guild ID and String sort
+   key `record_id`. Switching layouts does not copy snapshots or receipts.
+   Keeping both in the same storage location preserves duplicate-result
+   detection across seasons.
+3. Verify the runtime role has `dynamodb:GetItem`, `dynamodb:PutItem` and
+   `dynamodb:UpdateItem` on the selected storage table. The queue table also
+   needs `dynamodb:ConditionCheckItem` for bracket guards. Premade results
+   require team `UpdateItem` alongside existing read permissions. DynamoDB
+   authorizes each operation in the transaction using these underlying
+   actions. Scope permissions to the actual table ARNs, including the reserved rating
+   partitions if the policy restricts partition keys. The deployment identity
+   needs `dynamodb:DescribeTable` on the selected table, `lambda:GetFunction` and
    `lambda:GetFunctionConfiguration` on the target function for checks and waiters,
    `lambda:UpdateFunctionConfiguration`, `lambda:UpdateFunctionCode` and
    `lambda:PublishVersion` for deployment. Retain S3 upload/read and
    `lambda:PublishLayerVersion` permissions for the dependency archive.
-4. Set `RATING_TABLE=<dedicated table>` and the premade `RATING_SEASON` as
-   environment variables. Solo uses `RATING_SOLO_SEASON` when configured and
-   otherwise uses `RATING_SEASON`. If that season has an existing joint-model
+4. A first rollout can use the default season `v2-1`. Solo uses
+   `RATING_SOLO_SEASON` when configured and otherwise uses `RATING_SEASON`.
+   Starting a fresh solo season leaves the old leaderboard data intact. If
+   the target season already has a joint-model
    solo snapshot, set `RATING_SOLO_SEASON` to a fresh ID such as `solo-shared-1`.
    Preserve the previous snapshot and choose whether to seed the new season
    with reviewed historical outcomes or start everyone at 350. Keep the premade
@@ -232,10 +243,10 @@ deliberate loss trading from genuine surprise wins using outcomes alone.
    commands or publishing artifacts. The operator performs the targeted guild
    checks and verifies the runtime role's permissions.
 
-   Configure `RATING_TABLE`, `RATING_SEASON` and `RATING_SOLO_SEASON` as
-   GitHub environment variables for DEV or PROD. An unset optional value preserves
-   the existing Lambda setting. Remove an existing override directly from Lambda
-   to resume the application's default. Remove any old `RATING_SYSTEM=legacy`
+   Optional overrides belong in the GitHub environment for DEV or PROD.
+   An unset GitHub variable preserves the existing Lambda setting. Keep any
+   dedicated-table override that points to live ratings and receipts. Remove
+   any old `RATING_SYSTEM=legacy`
    setting before deployment. The workflow packages tracked source from the selected
    commit and builds the existing Python 3.9 x86_64 dependency layer. Deployments
    to each target function run serially. The update replaces the bot's dependency
@@ -253,6 +264,9 @@ deliberate loss trading from genuine surprise wins using outcomes alone.
    It returns a review bundle containing the snapshot **and every permanent receipt**.
    An operator can install it into an empty new season while the bot is paused,
    with conditional create-only writes and receipt verification before activation.
+   Use the replay's default `--storage queue` for the existing queue table
+   or `--storage dedicated` for a dedicated `RATING_TABLE`. Review the
+   exported keys against the target table before any writes.
    There is intentionally no automatic production importer in this patch.
 7. Shared-payout solo snapshots use schema 3 and model `shared-team-sr-v1`.
    Premade joint-model snapshots use schema 2. An incompatible solo snapshot
@@ -269,6 +283,11 @@ deliberate loss trading from genuine surprise wins using outcomes alone.
    but results recorded only in v2 are not automatically backfilled into legacy
    SR. Keep receipts/snapshots for a later replay. Merely changing season cannot
    rate an old match twice because receipt keys are independent of the season.
+
+In DEV, run one 4v4 from draft through result. Check the reported SR, refresh
+the leaderboard, and retry the same result. The first report should produce one
+receipt and one standings update. The retry should leave both teams' SR totals
+unchanged. Verify the ordinary queue can open for the next match.
 
 All result retries use a permanent `MATCH#<UUID>` receipt, a versioned
 `STATE#<season>#<namespace>` snapshot, and queue-version/match-ID conditions.

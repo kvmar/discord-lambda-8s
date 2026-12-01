@@ -2,7 +2,7 @@
 
 Solo 4v4 uses public SR and one prediction for the two drafted teams. Everybody starts at 350. Each winner earns the same amount and each opponent loses that amount. Players appear in rank order after game one. Premade teams have a separate rating model and leaderboard.
 
-Start with the [solo scoring rules and offline trial](docs/RATING_V2.md#solo-4v4). An existing joint-model solo season needs a fresh `RATING_SOLO_SEASON` before activating the new rules. The [rollout and rollback procedure](docs/RATING_V2.md#storage-migration-deployment-and-rollback) covers the required rating table, receipts and existing premade season. The [earlier validation report](docs/VALIDATION.md) covers the joint model.
+For a fresh season, the bot stores ratings and match receipts in its existing queue table. Production uses `QueueTableProd` and development uses `QueueTable`. An installation already using a dedicated ratings table can keep its `RATING_TABLE` setting. See the [solo scoring rules](docs/RATING_V2.md#solo-4v4), [rollout and rollback procedure](docs/RATING_V2.md#storage-migration-deployment-and-rollback) and [earlier joint-model validation](docs/VALIDATION.md).
 
 # Discord Lambda Py
 A template for Discord bot creation using AWS Lambda and API Gateway. This project attempts to offer similar functionality as the [`slash-create`](https://github.com/Snazzah/slash-create) JavaScript library but in a serverless, Python environment.

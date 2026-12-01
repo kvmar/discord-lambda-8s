@@ -51,15 +51,50 @@ class DeploymentTest(unittest.TestCase):
             deploy_lambda.updated_layers([{"Arn": last}] * 5, LAYER + ":3")
 
     def test_read_only_preflight_checks_target_build(self):
-        with patch.object(deploy_lambda, "aws", side_effect=[None, configuration()]) as cli:
+        with patch.object(deploy_lambda, "aws", side_effect=[None, configuration()]) as cli, \
+                patch.object(deploy_lambda, "check_rating_storage") as storage:
             deploy_lambda.deploy("bot", {})
             self.assertEqual([c.args[0] for c in cli.call_args_list], ["wait", "get-function-configuration"])
+            storage.assert_called_once_with(VARS)
         for field, unsupported in (("Architectures", ["arm64"]), ("Runtime", "python3.12")):
             with self.subTest(field=field), patch.object(deploy_lambda, "aws", side_effect=[
                 None, dict(configuration(), **{field: unsupported})
             ]):
                 with self.assertRaisesRegex(ValueError, "Python 3.9 x86_64"):
                     deploy_lambda.deploy("bot", {})
+
+    def test_preflight_validates_the_table_runtime_will_use(self):
+        cases = [
+            ({}, {"BOT_ENV": "DEV"}, "QueueTable", "queue_id"),
+            ({}, {"BOT_ENV": "PROD"}, "QueueTableProd", "queue_id"),
+            (VARS, {"BOT_ENV": "PROD", "RATING_TABLE": ""}, "ratings", "record_id"),
+            (VARS, {"RATING_TABLE": "override"}, "override", "record_id"),
+        ]
+        for live, settings, name, key in cases:
+            response = {"Table": {"TableStatus": "ACTIVE", "KeySchema": [
+                {"AttributeName": "guild_id", "KeyType": "HASH"},
+                {"AttributeName": key, "KeyType": "RANGE"}],
+                "AttributeDefinitions": [{"AttributeName": k, "AttributeType": "S"} for k in ("guild_id", key)]}}
+            current = dict(configuration(), Environment={"Variables": live})
+            with self.subTest(table=name), patch.object(deploy_lambda, "aws", side_effect=[None, current]), \
+                    patch.object(subprocess, "run", return_value=subprocess.CompletedProcess(
+                        [], 0, json.dumps(response).encode())) as describe:
+                deploy_lambda.deploy("bot", settings)
+                args = describe.call_args.args[0]
+                self.assertEqual(args[:3], ["aws", "dynamodb", "describe-table"])
+                self.assertEqual(args[args.index("--table-name") + 1], name)
+
+    def test_wrong_shared_key_aborts_before_upload(self):
+        current = dict(configuration(), Environment={"Variables": {"BOT_ENV": "PROD"}})
+        response = {"Table": {"TableStatus": "ACTIVE", "KeySchema": [
+            {"AttributeName": "guild_id", "KeyType": "HASH"}, {"AttributeName": "record_id", "KeyType": "RANGE"}]}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy_lambda, "aws", side_effect=[None, current]) as cli, \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(response).encode())):
+            archive = Path(tmp) / "source.zip"
+            archive.touch()
+            with self.assertRaisesRegex(ValueError, "queue_id"):
+                deploy_lambda.deploy("bot", {}, LAYER + ":3", archive)
+            self.assertEqual([c.args[0] for c in cli.call_args_list], ["wait", "get-function-configuration"])
 
     def test_configuration_published_before_code_with_revision_guards(self):
         calls = []
@@ -80,10 +115,12 @@ class DeploymentTest(unittest.TestCase):
                 })
                 return "after"
 
-        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy_lambda, "aws", side_effect=cli):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(deploy_lambda, "aws", side_effect=cli), \
+                patch.object(deploy_lambda, "check_rating_storage") as storage:
             archive = Path(tmp) / "source.zip"
             archive.touch()
             deploy_lambda.deploy("bot", {"RATING_SOLO_SEASON": "solo-A"}, LAYER + ":3", archive)
+            storage.assert_called_once_with(dict(VARS, RATING_SOLO_SEASON="solo-A"))
             self.assertEqual([args[0] for args in calls], [
                 "wait", "get-function-configuration", "update-function-configuration",
                 "wait", "update-function-code", "wait",

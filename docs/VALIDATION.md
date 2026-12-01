@@ -126,7 +126,7 @@ Coverage includes one-step equivalence to TrueSkill moments, fixed-teammate unce
 
 ## Reproduction and rollout
 
-See [RATING_V2.md](RATING_V2.md) for formulas, cited research, the full migration/rollback procedure, and operator configuration. The skill model replaces old SR by default and is the only production path. Provision the required rating table before deployment; both workflows validate its schema and status first. Legacy mode cannot be selected, and rollback requires the previous application release.
+See [RATING_V2.md](RATING_V2.md) for formulas, cited research, rollout and rollback. The skill model replaces old SR by default. Current deployments use the existing queue table by default and retain support for an explicitly configured dedicated table. The workflows validate the selected table. Rollback uses the previous application release.
 
 For faster benchmark execution, append `--workers 4` to the documented commands. The benchmark saves one row after every completed model/schedule run. With unchanged source and protocol, add `--resume` and reuse the output path to continue after interruption. Checkpoints are ignored by Git; final JSON contains every raw row. Do not resume across numerical code changes.
 

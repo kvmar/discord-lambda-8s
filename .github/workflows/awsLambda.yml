@@ -25,17 +25,11 @@ jobs:
           aws-region: us-east-1
       - name: Check rating table before deployment
         env:
+          BOT_ENV: DEV
           RATING_TABLE: ${{ vars.RATING_TABLE }}
           RATING_SEASON: ${{ vars.RATING_SEASON }}
           RATING_SOLO_SEASON: ${{ vars.RATING_SOLO_SEASON }}
-        run: |
-          if [ -z "$RATING_TABLE" ]; then
-            echo "::error::RATING_TABLE is required. Provision the skill rating table and configure this environment before deploying."
-            exit 1
-          fi
-          aws dynamodb describe-table --table-name "$RATING_TABLE" --output json > rating-table.json
-          python -m tools.validate_rating_storage rating-table.json
-          python -m tools.deploy_lambda DiscordApiLambda
+        run: python -m tools.deploy_lambda DiscordApiLambda
 
   upload_deps:
     needs: validate_rating_storage
@@ -117,7 +111,7 @@ jobs:
           APP_ID: ${{ secrets.APP_ID }}
           PUBLIC_KEY: ${{ secrets.PUBLIC_KEY }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          BOT_ENV: ${{ secrets.BOT_ENV }}
+          BOT_ENV: DEV
           VENMO_TOKEN: ${{ secrets.VENMO_TOKEN }}
           RATING_TABLE: ${{ vars.RATING_TABLE }}
           RATING_SEASON: ${{ vars.RATING_SEASON }}

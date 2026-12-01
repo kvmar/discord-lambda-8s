@@ -35,8 +35,9 @@ Each match has a stable ID. A DynamoDB transaction records the new ratings, a pe
 
 ## Deployment and existing standings
 
-- Merging into `master` triggers the production Lambda workflow. Before merging, finish active lobbies and verify the production environment points to KaliV2. The bot needs a dedicated active DynamoDB table in `us-east-1` with String partition key `guild_id` and String sort key `record_id`, plus the deployment and runtime permissions listed in the guide.
-- Set `RATING_TABLE`. Use a fresh `RATING_SOLO_SEASON` if an earlier joint-model solo snapshot exists. Keep the existing premade `RATING_SEASON` to carry that ladder forward.
+- Merging into `master` triggers the production Lambda workflow. On a first rollout, the bot saves season standings and one permanent receipt per match in the existing `QueueTableProd`. It uses a reserved partition for each Discord server, so ordinary lobby lookups only see lobbies. Leave `RATING_TABLE` unset. The deployment checks the table's existing keys and status.
+- An installation already using a dedicated ratings table keeps that table and its receipts through its existing `RATING_TABLE` setting. A storage change does not copy history. Use a fresh `RATING_SOLO_SEASON` if an earlier joint-model solo snapshot exists. Keep the premade `RATING_SEASON` to carry that ladder forward.
+- Run a staging match and retry its result to confirm the Lambda role can update the standings and queue together and that the retry leaves SR unchanged. Finish active lobbies before the production merge.
 - The release packages tracked source, retains the previous dependency layer for rollback, and preserves unrelated Lambda settings and layers.
 - A fresh solo season starts everyone at 350. **Merging does not import the 118 games.** To keep this season, map roster names to stable Discord player IDs, include any later games, and review the offline replay before installing the snapshot and its match receipts while scoring is paused. The old records remain available for rollback.
 

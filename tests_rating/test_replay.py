@@ -12,7 +12,9 @@ def test_replay_duplicate_identical_skipped():
     result=replay([event(),event()],'g','new')
     assert result['metrics']['matches']==1
     assert result['receipts'][0]['state_version']==1
-    assert result['snapshot']['record_id']=='STATE#new#solo'
+    assert result['storage']=='queue'
+    assert result['snapshot']['queue_id']=='STATE#new#solo'
+    assert result['snapshot']['guild_id']=='RATING#g'
 
 
 def test_replay_conflicting_duplicate_rejected():
@@ -24,12 +26,12 @@ def test_replay_conflicting_duplicate_rejected():
 
 def test_replay_rejects_other_guild_even_for_identical_match_id_and_rosters():
     same_guild = replay([event()], 'g', 'old')['receipts'][0]
-    other_guild = dict(same_guild, guild_id='other')
+    other_guild = dict(same_guild, guild_id='RATING#other')
     with pytest.raises(ValueError, match='Line 2: source guild'):
         replay([same_guild, other_guild], 'g', 'new')
     migrated = replay([same_guild], 'g', 'new')
-    assert migrated['snapshot']['record_id'] == 'STATE#new#solo'
-    assert migrated['receipts'][0]['guild_id'] == 'g'
+    assert migrated['snapshot']['queue_id'] == 'STATE#new#solo'
+    assert migrated['receipts'][0]['guild_id'] == 'RATING#g'
     assert migrated['receipts'][0]['season'] == 'new'
 
 
@@ -92,3 +94,20 @@ def test_replay_honors_frozen_live_quote_and_rejects_conflicting_copy():
     assert replay([receipt],'g','new')==bundle
     with pytest.raises(ValueError,match='conflicting'):
         replay([quoted,dict(quoted,predicted_winner_probability='0.5')],'g','new')
+
+
+def test_replay_round_trips_queue_and_dedicated_receipts_with_original_queue():
+    original = event(queue_id='Friday 8s')
+    shared = replay([original], 'g', 'new')
+    dedicated = replay([original], 'g', 'new', storage='dedicated')
+    assert dedicated['storage'] == 'dedicated'
+    assert dedicated['snapshot']['record_id'] == shared['snapshot']['queue_id']
+    source = dedicated['receipts'][0]
+    assert (source['guild_id'], source['record_id'], source['queue_id']) == ('g', 'MATCH#m1', 'Friday 8s')
+    item = shared['receipts'][0]
+    assert (item['guild_id'], item['queue_id'], item['source_queue_id']) == ('RATING#g', 'MATCH#m1', 'Friday 8s')
+    assert 'record_id' not in item and 'expiry' not in item
+    assert replay([item], 'g', 'new', storage='dedicated') == dedicated
+    assert replay([source], 'g', 'new') == shared
+    with pytest.raises(ValueError, match='receipt key'):
+        replay([dict(item, queue_id='MATCH#another')], 'g', 'new')

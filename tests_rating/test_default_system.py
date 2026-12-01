@@ -23,11 +23,12 @@ def test_existing_v2_configuration_still_uses_skill_system(monkeypatch):
     assert enabled()
 
 
-def test_missing_storage_fails_instead_of_falling_back(monkeypatch):
+@pytest.mark.parametrize("environment, expected", [("DEV", "QueueTable"), ("PROD", "QueueTableProd")])
+def test_default_rating_storage_uses_existing_queue_table(monkeypatch, environment, expected):
     from dao.RatingDao import RatingDao
-    monkeypatch.delenv('RATING_TABLE',raising=False)
-    with pytest.raises(ValueError,match='RATING_TABLE is required'):
-        RatingDao()
+    monkeypatch.delenv("RATING_TABLE", raising=False)
+    monkeypatch.setenv("BOT_ENV", environment)
+    assert RatingDao(client=object()).table_name == expected
 
 
 VALID_TABLE={'Table':{'TableStatus':'ACTIVE',

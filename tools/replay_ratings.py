@@ -6,6 +6,8 @@ For premade ratings use namespace=team and one team ID on each side.
 Solo events normally use the ratings before each outcome. Live shared-SR
 receipts with prediction_source="draft" retain their original promised odds.
 Produce a new-season snapshot and permanent receipt items for operator review.
+The default bundle targets the existing queue table. Use --storage dedicated
+for deployments configured with a separate RATING_TABLE.
 Do not install a snapshot without ALL its receipts; see docs/RATING_V2.md.
 """
 import argparse
@@ -16,16 +18,21 @@ from pathlib import Path
 
 from rating.model import SkillState
 from rating.state import outcome_fields, state_type
+from rating.storage import RATING_PARTITION_PREFIX, queue_logical_item, queue_storage_item
 
 
-def replay(events,guild_id,season,namespace='solo'):
+def replay(events,guild_id,season,namespace='solo', *, storage='queue'):
     if not guild_id or not season or len(season)>64 or '#' in season:
         raise ValueError('Explicit guild and valid new season required')
+    if storage not in ('queue', 'dedicated'):
+        raise ValueError('Choose queue or dedicated storage')
     state=state_type(namespace)()
     seen={}
     receipts=[]
     scores=[]
     for index,event in enumerate(events,1):
+        if str(event.get('guild_id', '')).startswith(RATING_PARTITION_PREFIX):
+            event = queue_logical_item(event)
         if event.get('guild_id', guild_id) != guild_id:
             raise ValueError(f'Line {index}: source guild differs from the requested guild')
         if event.get('namespace',namespace)!=namespace:
@@ -34,6 +41,8 @@ def replay(events,guild_id,season,namespace='solo'):
         timestamp=event['timestamp']
         if not isinstance(match_id,str) or not match_id or len(match_id)>128:
             raise ValueError(f'Line {index}: invalid match_id')
+        if 'record_id' in event and event['record_id'] != 'MATCH#' + match_id:
+            raise ValueError(f'Line {index}: receipt key does not match its match_id')
         if not isinstance(timestamp,int) or timestamp<=0:
             raise ValueError(f'Line {index}: timestamp must be positive UTC Unix seconds')
         a,b=event['winners'],event['losers']
@@ -76,7 +85,10 @@ def replay(events,guild_id,season,namespace='solo'):
         raise ValueError('No results provided; SR-only records cannot reconstruct skill')
     snapshot=dict(guild_id=guild_id,record_id=f'STATE#{season}#{namespace}',version=len(receipts),
                   payload=json.dumps(state.to_dict(),separators=(',',':'),allow_nan=False))
-    return dict(schema_version=state.schema_version,snapshot=snapshot,receipts=receipts,
+    if storage == 'queue':
+        snapshot = queue_storage_item(snapshot)
+        receipts = [queue_storage_item(receipt) for receipt in receipts]
+    return dict(storage=storage,schema_version=state.schema_version,snapshot=snapshot,receipts=receipts,
         metrics=dict(matches=len(receipts),prequential_log_loss=sum(-math.log(max(p,1e-12)) for p in scores)/len(scores),
                      brier=sum((1-p)**2 for p in scores)/len(scores)),
         warning='Offline review bundle, not an applied migration. Import into an empty reviewed season while the bot is paused. Preserve every receipt.')
@@ -89,9 +101,11 @@ def main():
     p.add_argument('--guild',required=True)
     p.add_argument('--season',required=True)
     p.add_argument('--namespace',choices=('solo','team'),default='solo')
+    p.add_argument('--storage', choices=('queue', 'dedicated'), default='queue',
+                   help='Output table layout. Use dedicated when RATING_TABLE is explicitly configured.')
     args=p.parse_args()
     events=[json.loads(line) for line in Path(args.input).read_text(encoding='utf-8').splitlines() if line.strip()]
-    result=replay(events,args.guild,args.season,args.namespace)
+    result=replay(events,args.guild,args.season,args.namespace,storage=args.storage)
     # Never overwrite an existing reviewed bundle by accident.
     with Path(args.output).open('x',encoding='utf-8') as stream:
         json.dump(result,stream,indent=2)
