@@ -35,7 +35,7 @@ jobs:
     environment: PROD
     if: github.repository != 'jaARke/discord-lambda-py'
     name: Upload Dependencies
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Checkout
@@ -123,7 +123,8 @@ jobs:
             BOT_ENV=${{ secrets.BOT_ENV }},
             VENMO_TOKEN=${{ secrets.VENMO_TOKEN }},
             RATING_TABLE=${{ vars.RATING_TABLE }},
-            RATING_SEASON=${{ vars.RATING_SEASON || 'v2-1' }}
+            RATING_SEASON=${{ vars.RATING_SEASON || 'v2-1' }},
+            RATING_SOLO_SEASON=${{ vars.RATING_SOLO_SEASON || vars.RATING_SEASON || 'v2-1' }}
             # Add your environment variables below in the same format as above
 
 
