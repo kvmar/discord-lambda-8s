@@ -123,12 +123,14 @@ class QueueDao:
       return None
     return self.get_queue_record_attributes(response["Item"])
 
-  def put_queue(self, queue_record: QueueRecord):
+  def put_queue(self, queue_record: QueueRecord, *, finalize_draft: bool = False):
     current_version = queue_record.version
     # Persist identity before any result can be voted on; retries reuse this ID.
     if not queue_record.match_id and queue_record.team_1 and queue_record.team_2:
       queue_record.match_id = str(uuid.uuid4())
-    if (rating_enabled() and not queue_record.is_team_queue
+    # New bracket records arrive fully drafted. Older open lobbies may lack a
+    # quote, but a vote or waitlist edit must never be labeled a pregame forecast.
+    if ((current_version == 0 or finalize_draft) and rating_enabled() and not queue_record.is_team_queue
         and len(queue_record.team_1) == 4 and len(queue_record.team_2) == 4):
       from dao.RatingDao import RatingDao
       quote = queue_record.rating_quote

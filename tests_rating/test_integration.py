@@ -58,6 +58,29 @@ def test_solo_leaderboard_ranks_new_player_by_public_rating_after_one_game(datab
     assert by_name['Skilled']['sr']>by_name['New']['sr']>by_name['Grinder']['sr']
 
 
+def test_waitlist_shows_public_solo_sr_for_ranked_and_unplayed_members(database, match, monkeypatch):
+    from commands import waitlist
+    from dao.PlayerDao import PlayerRecord
+    from rating.solo import SoloState
+
+    state = SoloState()
+    state.update(["ranked", "a", "b", "c"], ["d", "e", "f", "g"], 1000)
+    match.waitlist = ["ranked", "unplayed"]
+    monkeypatch.setattr(waitlist.queue_dao, "get_queue", lambda **kwargs: match)
+
+    def player_with_legacy_sr(guild_id, player_id):
+        player = PlayerRecord(guild_id, player_id, player_id, sr=17)
+        player.rating_v2 = state.summary(player_id)
+        return player
+
+    monkeypatch.setattr(waitlist.player_dao, "get_player", player_with_legacy_sr)
+    interaction = MagicMock(guild_id=match.guild_id)
+    waitlist.waitlist_command(interaction, match.queue_id)
+    embed = interaction.send_followup.call_args.kwargs["embeds"][0].to_dict()
+    assert "ranked • 360" in embed["description"]
+    assert "unplayed • 350" in embed["description"]
+
+
 def test_stale_and_duplicate_draft_pick_rejected(database,match,monkeypatch):
     import core.QueueManager as qm
     match.team_1=['0']

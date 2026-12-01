@@ -60,17 +60,39 @@ def test_saved_payout_survives_another_result_and_vote_write(database,match):
     assert version==2 and updated.summary('0')['sr']==370
 
 
-def test_existing_unquoted_match_still_rates_once(database,match):
+def test_existing_unquoted_match_still_rates_once(database,match,monkeypatch):
+    import core.QueueManager as qm
     _,store,queues=database
     queues.table.update_item(Key={'guild_id':'g','queue_id':match.queue_id},
                              UpdateExpression='REMOVE rating_quote')
     old_queue=queues.get_queue('g',match.queue_id)
     assert old_queue.rating_quote is None
-    assert commit_result(old_queue,'B',store)[0]
+    old_queue.waitlist=[]
+    old_queue.team2_votes=['0','1','2','3']
+    queues.put_queue(old_queue)
+    assert queues.get_queue('g',match.queue_id).rating_quote is None
+    monkeypatch.setattr(qm,'update_queue_embed',lambda record:None)
+    monkeypatch.setattr(qm.LeaderboardManager,'post_leaderboard',lambda *args:None)
+    inter=MagicMock(guild_id='g',user_id='4',custom_id='team_2_won#q#'+match.match_id)
+    vote_result(inter,'q','B',queues)
+    inter.send_message.assert_called_once()
     receipt=store.receipt('g',match.match_id)
     assert receipt['prediction_source']=='pre_result'
     assert receipt['displayed_winner_delta']==10
     assert not commit_result(old_queue,'B',store)[0]
+
+
+def test_existing_lobby_locks_odds_at_last_draft_pick(database,match):
+    _,_,queues=database
+    match.rating_quote=None
+    last=match.team_2.pop()
+    queues.put_queue(match,finalize_draft=True)
+    assert match.rating_quote is None
+    match.team_2.append(last)
+    queues.put_queue(match,finalize_draft=True)
+    saved=queues.get_queue('g',match.queue_id)
+    assert saved.rating_quote['match_id']==match.match_id
+    assert float(saved.rating_quote['team_1_probability'])==.5
 
 
 def test_old_solo_snapshot_is_preserved_and_team_season_can_stay_put(database,monkeypatch):
@@ -205,6 +227,47 @@ def test_bracket_retry_keeps_rosters_and_does_not_rate_twice(database,match):
     assert saved.team_1==match.team_1 and saved.rating_result=='A'
     assert not commit_result(saved,'A',database[1])[0]
     assert database[1].load('g')[1]==1
+
+
+def test_bracket_requires_current_quorum_and_marks_posted_result(database,match,monkeypatch):
+    from core import BracketManager as bracket
+    _,store,queues=database
+    monkeypatch.setattr(bracket,'queue_dao',queues)
+    monkeypatch.setattr(bracket,'_player_names',lambda players,guild:','.join(players))
+    monkeypatch.setattr(bracket,'_maybe_post_next_wave',lambda *args:None)
+    inter=MagicMock(guild_id='g')
+    mid='semi'
+    match.queue_id=bracket._bracket_queue_id('t',mid)
+    match.bracket_match_id=mid
+    match.tournament_id='t'
+    match.is_bracket=True
+    match.version=0
+    match.channel_id='channel'
+    match.message_id='message'
+    # One member changed their vote after the prior invocation saw five.
+    match.team1_votes=['0','1','2','3']
+    match.team2_votes=['5']
+    queues.put_queue(match)
+    meta=deepcopy(match)
+    meta.clear_queue(reset_expiry=False)
+    meta.queue_id=bracket._meta_queue_id('t')
+    meta.version=0
+    meta.bracket={'status':'active','matches':{mid:{'side':'WB','round':1,'status':'ready'}}}
+    queues.put_queue(meta)
+    bracket._on_match_decided(inter,'t',mid,'A')
+    assert not store.receipt('g',match.match_id)
+    inter.edit_message.assert_not_called()
+    # A different fifth participant confirms. The commit and the edit now succeed.
+    match.team1_votes.append('6')
+    queues.put_queue(match)
+    bracket._on_match_decided(inter,'t',mid,'A')
+    assert store.receipt('g',match.match_id)['notification_status']=='sent'
+    card=inter.edit_message.call_args.kwargs['embeds'][0]
+    assert 'Lost this match' in card.desc and 'Eliminated' not in card.desc
+    assert store.load('g')[1]==1
+    bracket._on_match_decided(inter,'t',mid,'A')
+    assert store.load('g')[1]==1
+    inter.edit_message.assert_called_once()
 
 
 def test_stale_button_cannot_vote_new_match(database,match):

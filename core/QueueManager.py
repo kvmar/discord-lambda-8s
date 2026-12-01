@@ -277,7 +277,7 @@ def start_match(inter: Interaction, queue_id: str, autopick: bool):
     response.maps.append(map_picks[2])
     assign_map_hosts(response)
 
-    resp = queue_dao.put_queue(response)
+    resp = queue_dao.put_queue(response, finalize_draft=autopick)
 
     if resp is not None:
         (embed, component) = update_queue_embed(response)
@@ -601,7 +601,7 @@ def player_pick(inter: Interaction, queue_id: str):
     else:
         response.team_2.append(player)
 
-    resp = queue_dao.put_queue(response)
+    resp = queue_dao.put_queue(response, finalize_draft=True)
 
     if resp is not None:
 

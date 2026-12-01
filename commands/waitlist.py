@@ -34,7 +34,7 @@ def waitlist_command(interaction: Interaction, queue: str = "main") -> None:
             player_data = player_dao.get_player(response.guild_id, user_id)
             rank_emoji = player_data.get_rank_emoji()
             streak = player_data.get_streak()
-            sr = int(player_data.sr)
+            sr = int(player_data.get_effective_sr())
             waitlist_str += f"{rank_emoji} {player_data.player_name}{streak} • {sr}\n"
 
     embed = Embedding(

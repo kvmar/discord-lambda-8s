@@ -26,6 +26,8 @@ def replay(events,guild_id,season,namespace='solo'):
     receipts=[]
     scores=[]
     for index,event in enumerate(events,1):
+        if event.get('guild_id', guild_id) != guild_id:
+            raise ValueError(f'Line {index}: source guild differs from the requested guild')
         if event.get('namespace',namespace)!=namespace:
             raise ValueError(f'Line {index}: mixed rating namespaces')
         match_id=event['match_id']

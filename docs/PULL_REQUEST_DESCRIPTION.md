@@ -1,48 +1,40 @@
-## Why this change
+## Why change solo 8s scoring?
 
-The goal is for the 8s leaderboard to reflect estimated skill in a small group of 15–25 recurring players, even when people play different numbers of matches. The current public SR adds up points separately from TrueSkill and includes daily loss forgiveness, placement jumps, and inactivity deductions. Those rules can reward playing more without providing equivalent evidence of better skill.
+The current bot compares each player’s hidden rating with the average hidden rating of all eight players, then applies that player’s expected result to a separate public SR total. Two teammates can win the same series and receive very different payouts. In the final match of the exported season, the four winners received **+10, +2, +12 and +9**. The ten-game placement award, daily loss forgiveness and inactivity deductions also affect where players appear on the leaderboard.
 
-## Rating changes
+## How the new scoring works
 
-- Solo 4v4 uses one public rating per player, starting at 350. Win odds use the final rosters and a confidence estimate that depends on each player's completed games.
-- Everyone on the winning side receives the same signed SR change. Each opponent loses that amount. Store updates at full precision and round the shared change for display. A player in their first game and a veteran on the same team earn the same payout.
-- Solo players receive a numbered rank after game one. There is no placement award, loss forgiveness or inactivity deduction. Ratings change only for the eight participants.
-- Premade team ratings retain the joint Gaussian model in their own namespace, including its confidence and qualification rules. Both ladders keep their existing rank icons.
+- **One public rating.** Everyone starts a fresh solo season at **350 SR**. The bot uses that same rating to predict matches and order the leaderboard. Players get a numbered rank after their first result. Solo SR changes only when they play. There is no tenth-game jump, daily free loss or inactivity deduction.
+- **One forecast per team.** Once the captain draft or automatic team selection finishes, the bot compares the sums of the two four-player teams’ public ratings. It saves the forecast for that match and shows both sides their possible gain and loss. Another match finishing before this one cannot change the quoted payout.
+- **One payout per side.** If a team’s win probability is `p`, each teammate gains `20 × (1 − p)` for a win or loses `20 × p` for a loss. Each opponent gets the opposite change. The bot stores full precision and rounds the shared change for the Discord card.
 
-## Matchmaking and existing features
+| Team’s pregame chance | SR per teammate for a win | SR per teammate for a loss |
+| --- | ---: | ---: |
+| 50% | +10 | −10 |
+| 60% | +8 | −12 |
+| 80% | +4 | −16 |
 
-- Automatic teams evaluate all 35 unique 4v4 splits and use recent teammate repetition to break ties among similarly balanced options.
-- Captain selection favors similar estimated skill and considers previous captain assignments.
-- Preserve queues, waitlists, snake drafts, premade teams, brackets, leaderboard pagination, and map-host assignments.
-- Require valid, unique rosters; reject stale buttons, invalid draft picks, and incorrect picking turns. Match buttons identify the specific match instead of only a reusable queue.
-- Reserve premade teams atomically so concurrent starts cannot book the same team twice.
-- Preserve upstream #84 and #85, including queue/results-channel repairs and saved per-map hosts. The branch is based on upstream master `956d11c`.
+**Where the percentage comes from.** Each player has an uncertainty estimate `σ = 100 / √(1 + games_played / 10)`. Divide the difference between the teams’ total SR by `√(sum of (100² + σ²) across all eight players)`, then apply the standard normal cumulative distribution function to get the first team’s probability. The other team gets the remaining probability. Equal team totals always give 50/50. The fixed 100 represents variation in performance from one match to the next.
 
-## Reliability and storage
+**Newcomers count from game one.** Their starting estimate carries more uncertainty. With otherwise identical ratings, that uncertainty pulls an uneven matchup’s forecast closer to 50%. It affects the odds for everyone in the match. A newcomer and a veteran on the same side still receive the same payout. The [scoring guide](https://github.com/eZe-jreyes334/discord-lambda-8s-test/blob/skill-rating-overhaul/docs/RATING_V2.md#solo-4v4) gives the full probability formula and constants.
 
-- Store ratings in versioned, guild-specific snapshots with a permanent receipt for each completed match.
-- Commit ratings, the receipt, and the queue transition together. Premade results also return both teams to idle in that transaction.
-- Prevent retries, conflicting reports, and concurrent updates from rating one match twice. Bracket advancement retries reuse the saved result.
-- Remove hardcoded guild overrides, follow database query pagination, and fix version handling after failed conditional saves.
-- Keep legacy rating values intact for rollback.
-- Record pending notifications when Discord delivery fails. Discord messages and tournament-wide championship side effects are still outside the rating transaction and may require reconciliation.
+## Drafts, leaderboards and result reporting
 
-## Historical validation of the joint model
+With captains assigned, the six remaining picks follow A, B, B, A, A, B. Automatic team selection can also balance the eight queued players. Waitlists, map hosts and brackets remain available. The solo leaderboard shows SR, record and rank. Premade teams have a separate leaderboard and rating model with their own qualification rules. Solo results apply only to the eight players who participated. The scoring inputs are the rosters, their ratings and games played, and which team won. Individual kills and scoreboard stats do not enter the update.
 
-These results refer to the earlier branch. Check the current solo rule separately with the [offline replay and repository test commands](RATING_V2.md#reproduction-and-validation).
+Each match has a stable ID. A DynamoDB transaction records the new ratings, a permanent match receipt and the queue update together. A duplicate report cannot award points a second time. The solo results card reads the recorded payout, including when a newer match has already changed someone’s SR. A bracket result rechecks the deciding votes before scoring. A result from an older lobby that lacks a saved forecast labels the odds as calculated at scoring. Discord message delivery is separate from the database transaction.
 
-- **240 tests passed on both Python 3.9 and 3.12 in [GitHub Actions](https://github.com/eZe-jreyes334/discord-lambda-8s-test/actions/runs/41693948786):** 176 historical/upstream reference tests and 64 production-default tests using real rating math, emulated DynamoDB, and configuration checks. The production suite runs without a mode flag. No tests failed or were skipped.
-- Compare legacy behavior, default TrueSkill, OpenSkill variants, and joint-model settings across **3,456 held-out model/scenario runs**.
-- In **300 targeted simulations**, a strong player with 25 games ranked above an average player with 200 games every time. Ten forced wins remained provisional.
-- The selected model had approximately **1.8% lower log loss** than default TrueSkill on the held-out synthetic set. It did not win every scenario, and its uncertainty intervals were conservative.
-- Include all numerical results and reproduction scripts. These are synthetic findings, not proof of performance on the actual community; no production history was available.
+## What was verified
 
-## Deployment and rollback
+- Replayed **118 completed 4v4 series** from the October 31 reset and checked **all 944 player awards** against an independent calculation. The final match priced the winning team at **59.8%**, so all four would have received **+8** on the card. Across the replay, the eight players’ changes summed to zero each match.
+- The test matrix runs on **Python 3.9 and 3.12**. It covers the scoring formula, newcomers, draft odds, leaderboard and waitlist displays, duplicate and conflicting results, bracket votes, replay validation and database transactions. The replay verifies the payouts on real rosters. Its forecast accuracy on this sample was about the same as predicting 50% for every match.
+- Production AWS permissions and a live Discord lobby still need verification in the owner’s environment.
 
-Solo uses the shared-payout rule, while premade teams continue on the joint model. If the guild has an existing joint-model solo snapshot, select a fresh `RATING_SOLO_SEASON` and preserve the existing `RATING_SEASON` for premade teams.
+## Deployment and existing standings
 
-Before deployment, provision the dedicated DynamoDB rating table and permissions, finish/cancel active lobbies, and set `RATING_TABLE` and `RATING_SEASON` in the DEV/PROD GitHub environment. Both workflows check that the table is ACTIVE with the required String keys before changing Lambda. Source deployment waits for dependencies. Missing configuration fails clearly instead of falling back to the old system. Merging to master triggers the existing production workflow, so storage and IAM must be prepared first. The deployment identity needs `dynamodb:DescribeTable` for the check; the runtime role needs the permissions documented in the migration guide.
+- Merging into `master` triggers the production Lambda workflow. Before merging, finish active lobbies and verify the production environment points to KaliV2. The bot needs a dedicated active DynamoDB table in `us-east-1` with String partition key `guild_id` and String sort key `record_id`, plus the deployment and runtime permissions listed in the guide.
+- Set `RATING_TABLE`. Use a fresh `RATING_SOLO_SEASON` if an earlier joint-model solo snapshot exists. Keep the existing premade `RATING_SEASON` to carry that ladder forward.
+- The release packages tracked source, retains the previous dependency layer for rollback, and preserves unrelated Lambda settings and layers.
+- A fresh solo season starts everyone at 350. **Merging does not import the 118 games.** To keep this season, map roster names to stable Discord player IDs, include any later games, and review the offline replay before installing the snapshot and its match receipts while scoring is paused. The old records remain available for rollback.
 
-Without trustworthy history, the new season starts from the same prior for everyone. The offline replay tool can produce a reviewed snapshot and receipt bundle from chronological outcomes; existing SR alone cannot reconstruct that history. Rollback requires restoring the previous application release and configuration. Old values remain available, but new-system results are not automatically backfilled into them.
-
-See `docs/RATING_V2.md` for the full audit, formulas, migration, and rollback procedure, and `docs/VALIDATION.md` for the comparisons, evidence archive, and limitations. Staging and authorized real-match validation remain before production activation.
+[Deployment, migration and rollback instructions](https://github.com/eZe-jreyes334/discord-lambda-8s-test/blob/skill-rating-overhaul/docs/RATING_V2.md#storage-migration-deployment-and-rollback)

@@ -182,8 +182,9 @@ deliberate loss trading from genuine surprise wins using outcomes alone.
 
 ## Storage, migration, deployment and rollback
 
-1. Use a **test environment first**. Finish/cancel active lobbies before deploying
-   the replacement. Old buttons lack a match UUID and are intentionally rejected.
+1. Use a **test environment first**. Finish or cancel active lobbies and pause new
+   lobbies and results until both Lambda configuration and code updates finish.
+   Old buttons lack a match UUID and are intentionally rejected.
 2. Provision a dedicated DynamoDB table in `us-east-1` (the region used by the
    existing queue/team DAOs), in the same account as those tables,
    partition key `guild_id` (String), sort key `record_id` (String),
@@ -196,18 +197,33 @@ deliberate loss trading from genuine surprise wins using outcomes alone.
    operations through these underlying actions, not a `TransactWriteItems` IAM
    action. Scope permissions to the actual table ARNs. Existing leaderboard
    queries and other bot permissions still apply. The deployment identity also
-   needs `dynamodb:DescribeTable` on the rating table for the pre-deployment check.
+   needs `dynamodb:DescribeTable` on the rating table, `lambda:GetFunction` and
+   `lambda:GetFunctionConfiguration` on the target function for checks and waiters,
+   `lambda:UpdateFunctionConfiguration`, `lambda:UpdateFunctionCode` and
+   `lambda:PublishVersion` for deployment. Retain S3 upload/read and
+   `lambda:PublishLayerVersion` permissions for the dependency archive.
 4. Set `RATING_TABLE=<dedicated table>` and the premade `RATING_SEASON` as
    environment variables. Solo uses `RATING_SOLO_SEASON` when configured and
    otherwise uses `RATING_SEASON`. If that season has an existing joint-model
    solo snapshot, set `RATING_SOLO_SEASON` to a fresh ID such as `solo-shared-1`.
    Preserve the previous snapshot and choose whether to seed the new season
    with reviewed historical outcomes or start everyone at 350. Keep the premade
-   season ID to carry its standings forward. Remove any old `RATING_SYSTEM=legacy` application
-   setting. The deployment check reads the table's schema before either upload job
-   runs; source deployment also waits for dependency deployment. Configure the
-   Lambda role's permissions separately: the table check does not prove the runtime
-   role has all permissions. A merge does not provision the table or IAM policy.
+   season ID to carry its standings forward. For each guild using this deployment,
+   read the target `STATE#<solo season>#solo` key in the rating table and check
+   that it is absent or holds a shared-payout snapshot. The workflow checks the
+   table schema, function runtime/architecture and season settings before registering
+   commands or publishing artifacts. The operator performs the targeted guild
+   checks and verifies the runtime role's permissions.
+
+   Configure `RATING_TABLE`, `RATING_SEASON` and `RATING_SOLO_SEASON` as
+   GitHub environment variables for DEV or PROD. An unset optional value preserves
+   the existing Lambda setting. Remove an existing override directly from Lambda
+   to resume the application's default. Remove any old `RATING_SYSTEM=legacy`
+   setting before deployment. The workflow packages tracked source from the selected
+   commit and builds the existing Python 3.9 x86_64 dependency layer. Deployments
+   to each target function run serially. The update replaces the bot's dependency
+   layer with the version the same run published, retains other layers in order
+   and preserves unrelated environment variables.
 5. With no trustworthy history, start all v2 players from the same prior. Legacy
    `sr`, `elo`, `sigma`, wins/losses and championships are left intact. v2 games,
    wins, uncertainty, streaks and latest match deltas live in the snapshot.
@@ -227,8 +243,11 @@ deliberate loss trading from genuine surprise wins using outcomes alone.
    available for rollback. Match receipt IDs span seasons within a guild.
    Trial previously committed results offline or on an isolated test table so
    the trial cannot conflict with production receipts.
-8. Rollback: stop accepting results, restore the reviewed previous application
-   release and its deployment configuration, and restore data if necessary.
+8. To roll back, pause results and restore the previous reviewed application,
+   environment and layer version before reopening queues. The workflow retains
+   prior published layers. Record the working function version and environment
+   before rollout. If a code update fails after a configuration update, keep
+   results paused while retrying the release or restoring that configuration.
    A mode flag cannot reactivate old SR in this release. Original values remain available,
    but results recorded only in v2 are not automatically backfilled into legacy
    SR. Keep receipts/snapshots for a later replay. Merely changing season cannot

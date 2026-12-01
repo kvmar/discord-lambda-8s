@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import random
 import uuid
 from datetime import datetime, timedelta
@@ -337,7 +338,7 @@ def _decided_embed(match: QueueRecord, winner_side: str, meta_bracket: dict) -> 
     lose_team = match.team_2 if winner_side == "A" else match.team_1
     winner_str = _player_names(win_team, match.guild_id)
     loser_str = _player_names(lose_team, match.guild_id)
-    desc = f"🏆 **Winner — Team {'A' if winner_side == 'A' else 'B'}**\n{winner_str}\n\n❌ **Eliminated — Team {'B' if winner_side == 'A' else 'A'}**\n{loser_str}"
+    desc = f"🏆 **Winner — Team {'A' if winner_side == 'A' else 'B'}**\n{winner_str}\n\n❌ **Lost this match — Team {'B' if winner_side == 'A' else 'A'}**\n{loser_str}"
     embed = Embedding(
         title=f"✅ {side_label} — Round {node['round']} | {mid}",
         desc=desc,
@@ -737,21 +738,22 @@ def report_winner(inter: Interaction, tid: str, match_id: str, side: str):
             embeds=[embed], components=[comp],
         )
 
-    # Check threshold — normal vote count OR both captains agreed on the same side.
-    # Captain = first player in each team (team_1[0] / team_2[0]).
-    captain_a = match.team_1[0] if match.team_1 else None
-    captain_b = match.team_2[0] if match.team_2 else None
-    both_caps_a = (captain_a in match.team1_votes and captain_b in match.team1_votes)
-    both_caps_b = (captain_a in match.team2_votes and captain_b in match.team2_votes)
-
-    win_side = None
-    if len(match.team1_votes) >= VOTE_THRESHOLD or both_caps_a:
-        win_side = "A"
-    elif len(match.team2_votes) >= VOTE_THRESHOLD or both_caps_b:
-        win_side = "B"
-
+    win_side = _voted_winner(match)
     if win_side:
         _on_match_decided(inter, tid, match_id, win_side)
+
+
+def _voted_winner(match: QueueRecord):
+    """Count current participants' votes and the existing two-captain agreement."""
+    if not match.team_1 or not match.team_2:
+        return None
+    participants = set(match.team_1 + match.team_2)
+    captains = {match.team_1[0], match.team_2[0]}
+    for side, raw_votes in (("A", match.team1_votes), ("B", match.team2_votes)):
+        votes = participants.intersection(raw_votes)
+        if len(votes) >= VOTE_THRESHOLD or captains.issubset(votes):
+            return side
+    return None
 
 
 def _on_match_decided(inter: Interaction, tid: str, match_id: str, winning_side: str):
@@ -760,6 +762,12 @@ def _on_match_decided(inter: Interaction, tid: str, match_id: str, winning_side:
     for attempt in range(4):
         match = queue_dao.get_queue_or_none(inter.guild_id, _bracket_queue_id(tid, match_id))
         if match is None:
+            return
+        if match.rating_result:
+            winning_side = match.rating_result
+        elif _voted_winner(match) != winning_side:
+            # Another participant changed their vote before this reload. The
+            # transaction's queue version must be the version with the quorum.
             return
         # Check for idempotency: already decided by another Lambda invocation
         meta_check = _get_meta(inter.guild_id, tid)
@@ -775,15 +783,12 @@ def _on_match_decided(inter: Interaction, tid: str, match_id: str, winning_side:
 
         # Durable result receipt prevents rerating when bracket metadata OCC retries.
         from rating import enabled as rating_v2_enabled
+        store = None
         if rating_v2_enabled():
             from core.RatingService import commit_result
             from dao.RatingDao import RatingDao,RatingConflict
             from dao.QueueDao import table_name as queue_table_name
             store=RatingDao()
-            if match.rating_result:
-                winning_side=match.rating_result
-                win_team=match.team_1 if winning_side=="A" else match.team_2
-                lose_team=match.team_2 if winning_side=="A" else match.team_1
             guard={"ConditionCheck":{"TableName":queue_table_name,
                 "Key":store._encode(dict(guild_id=inter.guild_id,queue_id=meta_check.queue_id)),
                 "ConditionExpression":"#v = :v",
@@ -805,6 +810,13 @@ def _on_match_decided(inter: Interaction, tid: str, match_id: str, winning_side:
                 channel_id=match.channel_id, message_id=match.message_id,
                 embeds=[decided_emb], components=[],
             )
+            if store is not None:
+                try:
+                    store.mark_notified(match.guild_id, match.match_id)
+                except Exception:
+                    # The result card already changed. Advance the bracket even
+                    # if the notification marker needs later reconciliation.
+                    logging.getLogger(__name__).exception("Could not mark bracket result posted: %s", match.match_id)
 
         # Mark decided in meta skeleton (OCC guarded)
         node = meta_bracket["matches"][match_id]

@@ -22,6 +22,17 @@ def test_replay_conflicting_duplicate_rejected():
         replay([event(),other],'g','new')
 
 
+def test_replay_rejects_other_guild_even_for_identical_match_id_and_rosters():
+    same_guild = replay([event()], 'g', 'old')['receipts'][0]
+    other_guild = dict(same_guild, guild_id='other')
+    with pytest.raises(ValueError, match='Line 2: source guild'):
+        replay([same_guild, other_guild], 'g', 'new')
+    migrated = replay([same_guild], 'g', 'new')
+    assert migrated['snapshot']['record_id'] == 'STATE#new#solo'
+    assert migrated['receipts'][0]['guild_id'] == 'g'
+    assert migrated['receipts'][0]['season'] == 'new'
+
+
 def test_replay_no_future_leakage_and_no_timestamp_sorting():
     result=replay([event()],'g','new')
     assert float(result['receipts'][0]['predicted_winner_probability'])==.5
