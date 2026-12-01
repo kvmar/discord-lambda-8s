@@ -38,27 +38,24 @@ def test_lobby_reservation_does_not_double_book_teams(database,match):
     assert td.get_team('g','a').status=='in_match'
 
 
-def test_leaderboard_uses_skill_not_legacy_points_and_keeps_provisionals(database):
+def test_solo_leaderboard_ranks_new_player_by_public_rating_after_one_game(database):
     import json
     from dao.PlayerDao import PlayerRecord
-    from rating.model import SkillState
+    from rating.solo import SoloState
     from core.RatingViews import leaderboard_entries
-    state=SkillState()
-    state.ensure(['skilled','grinder','new'])
-    state.mu=[36,25,45]
-    state.cov=[[16,0,0],[0,4,0],[0,0,30]]
-    state.games=[25,200,10]
-    state.wins=[17,100,10]
-    state.last_played=[1000,2000,2000]
+    state=SoloState()
+    state.update(['skilled','one','two','three'],['grinder','four','five','six'],1000)
+    state.update(['skilled','new','five','six'],['grinder','one','two','three'],2000)
     store=database[1]
     store.client.put_item(TableName=store.table_name,Item=store._encode(dict(guild_id='g',
         record_id=store.snapshot_key('solo'),version=1,payload=json.dumps(state.to_dict()))))
     records=[PlayerRecord('g','skilled','Skilled',sr=50),PlayerRecord('g','grinder','Grinder',sr=900),PlayerRecord('g','new','New')]
     entries=leaderboard_entries('g',records)
-    assert [e['name'] for e in entries]==['Skilled','Grinder','New']
-    assert entries[0]['medal']=='`#1`'
-    assert entries[2]['medal']=='`—`'
-    assert 'Provisional 10/20' in entries[2]['status']
+    by_name={e['name']:e for e in entries}
+    assert by_name['Skilled']['medal']=='`#1`'
+    assert by_name['New']['medal']=='`#2`'
+    assert by_name['New']['wins']==1
+    assert by_name['Skilled']['sr']>by_name['New']['sr']>by_name['Grinder']['sr']
 
 
 def test_stale_and_duplicate_draft_pick_rejected(database,match,monkeypatch):
@@ -95,7 +92,7 @@ def test_v2_does_not_forgive_first_daily_loss(database,match):
     from core.RatingService import commit_result
     commit_result(match,'B',database[1])
     state,_=database[1].load('g')
-    assert state.summary('0')['mu']<25
+    assert state.summary('0')['sr']==340
     assert state.summary('0')['losses']==1
 
 

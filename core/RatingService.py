@@ -154,8 +154,9 @@ def vote_result(inter,queue_id,side,queue_dao):
         agreed=len(accepted)>=5 or (record.is_team_queue and qm._both_captains_voted(record,list(accepted)))
         if not agreed:
             return qm.update_queue_embed(record)
+        store = RatingDao()
         try:
-            committed,after=commit_result(record,side)
+            committed,after=commit_result(record,side,store)
         except RatingConflict:
             continue
         if not committed:
@@ -168,7 +169,8 @@ def vote_result(inter,queue_id,side,queue_dao):
                 lose_id=record.team_2_id if side=="A" else record.team_1_id
                 embed=TeamManager.generate_team_match_done_embed(win_id,lose_id,record.guild_id)
             else:
-                embed=qm.generate_match_done_embed(record.team_1,record.team_2,record.guild_id,record)
+                receipt = store.receipt(record.guild_id, record.match_id)
+                embed=qm.generate_match_done_embed(record.team_1,record.team_2,record.guild_id,record,receipt)
             inter.send_message(channel_id=record.result_channel_id,embeds=[embed])
             if record.is_team_queue:
                 for channel,message in (record.channel_config or {}).items():
@@ -176,7 +178,7 @@ def vote_result(inter,queue_id,side,queue_dao):
                 TeamLeaderboardManager.post_team_leaderboard(record.guild_id,inter)
             else:
                 qm.LeaderboardManager.post_leaderboard(after,inter)
-            RatingDao().mark_notified(record.guild_id,record.match_id)
+            store.mark_notified(record.guild_id,record.match_id)
         except Exception:
             log.exception("Result committed; notification pending for match %s",record.match_id)
         return None if record.is_team_queue else qm.update_queue_embed(after)

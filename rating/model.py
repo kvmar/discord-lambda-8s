@@ -59,8 +59,47 @@ def rank_for_sr(sr):
     return min(7, max(0, int(float(sr) // 100)))
 
 
-class SkillState:
+class Drafting:
+    """Captain selection and automatic roster balancing, shared by both ladders."""
+
+    def balanced_teams(self, players, rng=None):
+        if len(players) != 8 or len(set(players)) != 8:
+            raise ValueError("Automatic balancing needs exactly eight unique players")
+        self.ensure(players)
+        candidates = []
+        for others in combinations(players[1:],3):
+            a = [players[0],*others]
+            b = [p for p in players if p not in a]
+            imbalance = abs(self.predict(a,b)-0.5)
+            repeat = sum(len(set(team)&set(old))*(len(set(team)&set(old))-1)//2
+                         for team in (a,b) for old in self.recent_teams)
+            candidates.append((imbalance,repeat,a,b))
+        best = min(c[0] for c in candidates)
+        near = [c for c in candidates if c[0] <= best+0.02]
+        repetition = min(c[1] for c in near)
+        chosen = (rng or random).choice([c for c in near if c[1] == repetition])
+        teams = [chosen[2],chosen[3]]
+        (rng or random).shuffle(teams)
+        return teams
+
+    def captains(self, players, rng=None):
+        self.ensure(players)
+        pairs = list(combinations(players,2))
+        stats = {pid: self._captain_stats(pid) for pid in players}
+        distance = lambda pair: abs(stats[pair[0]][0] - stats[pair[1]][0])
+        best = min(map(distance,pairs))
+        near = [p for p in pairs if distance(p) <= best+self.captain_tolerance]
+        count = lambda pair: sum(stats[p][1] for p in pair)
+        minimum = min(map(count,near))
+        result = list((rng or random).choice([p for p in near if count(p) == minimum]))
+        (rng or random).shuffle(result)
+        return result
+
+
+class SkillState(Drafting):
     schema_version = 2
+    model_id = "joint-probit-adf-v1"
+    captain_tolerance = 1.0
 
     def __init__(self, config=None):
         self.config = config or Config()
@@ -170,37 +209,9 @@ class SkillState:
         variance = self.cov[i][i]+self.cov[j][j]-2*self.cov[i][j]
         return cdf((self.mu[i]-self.mu[j])/sqrt(max(variance,1e-12)))
 
-    def balanced_teams(self, players, rng=None):
-        if len(players) != 8 or len(set(players)) != 8:
-            raise ValueError("Automatic balancing needs exactly eight unique players")
-        self.ensure(players)
-        candidates = []
-        for others in combinations(players[1:],3):
-            a = [players[0],*others]
-            b = [p for p in players if p not in a]
-            imbalance = abs(self.predict(a,b)-0.5)
-            repeat = sum(len(set(team)&set(old))*(len(set(team)&set(old))-1)//2
-                         for team in (a,b) for old in self.recent_teams)
-            candidates.append((imbalance,repeat,a,b))
-        best = min(c[0] for c in candidates)
-        near = [c for c in candidates if c[0] <= best+0.02]
-        repetition = min(c[1] for c in near)
-        chosen = (rng or random).choice([c for c in near if c[1] == repetition])
-        teams = [chosen[2],chosen[3]]
-        (rng or random).shuffle(teams)
-        return teams
-
-    def captains(self, players, rng=None):
-        self.ensure(players)
-        pairs = list(combinations(players,2))
-        distance = lambda pair: abs(self.mu[self.ids.index(pair[0])]-self.mu[self.ids.index(pair[1])])
-        best = min(map(distance,pairs))
-        near = [p for p in pairs if distance(p) <= best+1.0]
-        count = lambda pair: sum(self.captain_counts[self.ids.index(p)] for p in pair)
-        minimum = min(map(count,near))
-        result = list((rng or random).choice([p for p in near if count(p) == minimum]))
-        (rng or random).shuffle(result)
-        return result
+    def _captain_stats(self, pid):
+        index = self.ids.index(pid)
+        return self.mu[index], self.captain_counts[index]
 
     def to_dict(self):
         return dict(schema_version=self.schema_version, config=asdict(self.config), ids=self.ids,

@@ -3,6 +3,8 @@
 Each line: {"match_id":"...","timestamp":1700000000,"winners":[four IDs],
             "losers":[four IDs],"namespace":"solo"}
 For premade ratings use namespace=team and one team ID on each side.
+Solo events normally use the ratings before each outcome. Live shared-SR
+receipts with prediction_source="draft" retain their original promised odds.
 Produce a new-season snapshot and permanent receipt items for operator review.
 Do not install a snapshot without ALL its receipts; see docs/RATING_V2.md.
 """
@@ -13,12 +15,13 @@ import math
 from pathlib import Path
 
 from rating.model import SkillState
+from rating.state import outcome_fields, state_type
 
 
 def replay(events,guild_id,season,namespace='solo'):
-    if not guild_id or not season or '#' in season:
+    if not guild_id or not season or len(season)>64 or '#' in season:
         raise ValueError('Explicit guild and valid new season required')
-    state=SkillState()
+    state=state_type(namespace)()
     seen={}
     receipts=[]
     scores=[]
@@ -35,26 +38,43 @@ def replay(events,guild_id,season,namespace='solo'):
         SkillState.validate_teams(a,b,4 if namespace=='solo' else 1)
         canonical=json.dumps([namespace,sorted(a),sorted(b)],separators=(',',':'))
         fingerprint=hashlib.sha256(canonical.encode()).hexdigest()
+        if event.get('fingerprint',fingerprint)!=fingerprint:
+            raise ValueError(f'Line {index}: receipt does not match its teams')
+        captains=event.get('captains',())
+        quote=None
+        if namespace=='solo' and event.get('prediction_source')=='draft':
+            if event.get('model')!=state.model_id:
+                raise ValueError(f'Line {index}: draft odds belong to a different model')
+            quote=float(event['predicted_winner_probability'])
+        identity=(fingerprint,timestamp,tuple(sorted(captains)),quote)
         if match_id in seen:
-            if seen[match_id]!=(fingerprint,timestamp):
+            if seen[match_id]!=identity:
                 raise ValueError(f'Line {index}: conflicting duplicate match_id')
             continue
-        seen[match_id]=(fingerprint,timestamp)
+        seen[match_id]=identity
         if timestamp<state.timestamp:
             raise ValueError(f'Line {index}: history is out of chronological order')
-        probability=state.predict(a,b,timestamp)
+        if quote is None:
+            probability=state.update(a,b,timestamp,captains=captains)
+        else:
+            probability=state.update(a,b,timestamp,captains=captains,winner_probability=quote)
         scores.append(probability)
-        state.update(a,b,timestamp,captains=event.get('captains',()))
-        receipts.append(dict(guild_id=guild_id,record_id='MATCH#'+match_id,match_id=match_id,
-            schema_version=2,season=season,namespace=namespace,fingerprint=fingerprint,
-            winners=a,losers=b,timestamp=timestamp,queue_id=event.get('queue_id','import'),
+        receipt=dict(guild_id=guild_id,record_id='MATCH#'+match_id,match_id=match_id,
+            season=season,namespace=namespace,fingerprint=fingerprint,
+            winners=a,losers=b,captains=list(captains),timestamp=timestamp,queue_id=event.get('queue_id','import'),
             state_version=len(receipts)+1,predicted_winner_probability=str(probability),
-            notification_status='historical-import'))
+            notification_status='historical-import')
+        receipt.update(outcome_fields(state,a,b))
+        if namespace=='solo':
+            receipt['prediction_source']='pre_result' if quote is None else 'draft'
+            if quote is not None and 'quote_state_version' in event:
+                receipt['quote_state_version']=int(event['quote_state_version'])
+        receipts.append(receipt)
     if not receipts:
         raise ValueError('No results provided; SR-only records cannot reconstruct skill')
     snapshot=dict(guild_id=guild_id,record_id=f'STATE#{season}#{namespace}',version=len(receipts),
                   payload=json.dumps(state.to_dict(),separators=(',',':'),allow_nan=False))
-    return dict(schema_version=2,snapshot=snapshot,receipts=receipts,
+    return dict(schema_version=state.schema_version,snapshot=snapshot,receipts=receipts,
         metrics=dict(matches=len(receipts),prequential_log_loss=sum(-math.log(max(p,1e-12)) for p in scores)/len(scores),
                      brier=sum((1-p)**2 for p in scores)/len(scores)),
         warning='Offline review bundle, not an applied migration. Import into an empty reviewed season while the bot is paused. Preserve every receipt.')

@@ -308,11 +308,15 @@ def _match_embed(match: QueueRecord, meta_bracket: dict) -> Embedding:
         f"🔴 **Team B**\n{t2_str}\n\n"
         f"🗺️ Map{'s' if num_maps > 1 else ''}\n{map_str}"
     )
-    return Embedding(
+    embed = Embedding(
         title=f"⚔️ {side_label} — Round {node['round']} | {match.bracket_match_id}",
         desc=desc,
         color=0x7c3aed,
     )
+    if match.rating_quote:
+        from core.RatingViews import format_solo_stakes
+        embed.add_field("Pregame odds and SR", format_solo_stakes(match.rating_quote, "Team A", "Team B"), inline=False)
+    return embed
 
 
 def _match_vote_buttons(tid: str, match_id: str,
@@ -334,11 +338,18 @@ def _decided_embed(match: QueueRecord, winner_side: str, meta_bracket: dict) -> 
     winner_str = _player_names(win_team, match.guild_id)
     loser_str = _player_names(lose_team, match.guild_id)
     desc = f"🏆 **Winner — Team {'A' if winner_side == 'A' else 'B'}**\n{winner_str}\n\n❌ **Eliminated — Team {'B' if winner_side == 'A' else 'A'}**\n{loser_str}"
-    return Embedding(
+    embed = Embedding(
         title=f"✅ {side_label} — Round {node['round']} | {mid}",
         desc=desc,
         color=0x00C853,
     )
+    if match.rating_quote:
+        from rating.solo import SoloState
+        p1 = float(match.rating_quote["team_1_probability"])
+        p = p1 if winner_side == "A" else 1 - p1
+        gain = round(SoloState.stake(p))
+        embed.set_footer(text=f"Pregame win chance {p:.1%} • Winners +{gain} SR each • Opponents −{gain} SR each")
+    return embed
 
 
 def _champion_embed(champion_ids: list, guild_id: str, tid: str) -> Embedding:

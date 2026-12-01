@@ -483,26 +483,33 @@ def team_2_won(inter: Interaction, queue_id: str):
     return None
 
 
-def generate_match_done_embed(team1, team2, guild_id, queue_record: QueueRecord):
-    team_str = "🔵 Team 1\n"
-    for user in team1:
-        player_data = player_dao.get_player(guild_id=guild_id, player_id=user)
-
-        player_str = str(player_data.get_rank_emoji()) + player_data.player_name + str(player_data.get_streak()) + " " + str(int(player_data.get_effective_sr())) + " (" + player_data.get_public_delta() + f")\n"
-        team_str = team_str + player_str
-
-    team_str = team_str + "\n🔴 Team 2\n"
-    for user in team2:
-        player_data = player_dao.get_player(guild_id=guild_id, player_id=user)
-
-        player_str = str(player_data.get_rank_emoji()) + player_data.player_name + str(player_data.get_streak()) + " " + str(int(player_data.get_effective_sr())) + " (" + player_data.get_public_delta() + f")\n"
-        team_str = team_str + player_str
-
-    return Embedding(
+def generate_match_done_embed(team1, team2, guild_id, queue_record: QueueRecord, receipt=None):
+    sections = []
+    for title, team in (("🔵 Team 1", team1), ("🔴 Team 2", team2)):
+        lines = [title]
+        for user in team:
+            player = player_dao.get_player(guild_id=guild_id, player_id=user)
+            if receipt is not None:
+                result = receipt["player_results"][user]
+                if player is None:
+                    lines.append(f"<@{user}> {result['sr']} ({int(result['delta']):+d})")
+                    continue
+                # A second concurrent match must not change the original result card.
+                player.rating_v2 = dict(result, delta=int(result["delta"]))
+            lines.append(f"{player.get_rank_emoji()}{player.player_name}{player.get_streak()} "
+                         f"{int(player.get_effective_sr())} ({player.get_public_delta()})")
+        sections.append("\n".join(lines))
+    embed = Embedding(
         f"✅ Match Completed - {queue_record.queue_id}",
-        f'{team_str}',
+        "\n\n".join(sections),
         color=0x7c3aed,
     )
+    if receipt is not None:
+        winning_side = 1 if set(team1) == set(receipt["winners"]) else 2
+        probability = float(receipt["predicted_winner_probability"])
+        timing = "Pregame win chance" if receipt.get("prediction_source") == "draft" else "Win chance at scoring"
+        embed.set_footer(text=f"Team {winning_side} won • {timing} {probability:.1%}")
+    return embed
 
 def cancel_match(inter: Interaction, queue_id: str):
     if rating_v2_enabled():
@@ -712,6 +719,10 @@ def update_queue_embed(record: QueueRecord) -> ([Embedding], [Components]):
             f"{team1_str}\n{team2_str}\n{map_str}{waitlist_str}",
             color=0x7c3aed,
         )
+
+        if record.rating_quote:
+            from core.RatingViews import format_solo_stakes
+            embed.add_field("Pregame odds and SR", format_solo_stakes(record.rating_quote), inline=False)
 
         # First component row: match result buttons
         component = Components()

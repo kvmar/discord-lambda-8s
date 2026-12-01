@@ -2,6 +2,15 @@
 import time
 
 from dao.RatingDao import RatingDao
+from rating.solo import SoloState
+
+
+def format_solo_stakes(quote, team_one="Team 1", team_two="Team 2"):
+    p = float(quote["team_1_probability"])
+    first = round(SoloState.stake(p))
+    second = round(SoloState.stake(1 - p))
+    return (f"{team_one}: {p:.1%} to win, +{first} / −{second} SR each\n"
+            f"{team_two}: {1-p:.1%} to win, +{second} / −{first} SR each")
 
 
 def leaderboard_entries(guild_id,records,namespace="solo"):

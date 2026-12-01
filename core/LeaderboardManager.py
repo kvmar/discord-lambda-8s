@@ -80,7 +80,7 @@ def build_leaderboard_page(guild_id: str, page: int):
         )
         rows.append(row)
         if entry.get("status"):
-            rows[-1] += f"\n  {entry['status']} | Skill {entry['mu']:.1f} ± {entry['sigma']:.1f}"
+            rows[-1] += f"\n  {entry['status']} | Rating uncertainty ±{entry['sigma']:.0f} SR"
 
     empty = "No matches completed this season yet. Keep playing!" if rating_v2_enabled() else "No players with 10+ games yet. Keep playing!"
     description = "\n".join(rows) if rows else empty
@@ -90,7 +90,7 @@ def build_leaderboard_page(guild_id: str, page: int):
         desc=description,
         color=LEADERBOARD_COLOR,
     )
-    footer = "Skill estimate ± uncertainty • Provisional players listed separately" if rating_v2_enabled() else "10 games required to place"
+    footer = "Ranked from game one • Shared team payouts" if rating_v2_enabled() else "10 games required to place"
     embed.set_footer(text=f"Page {page + 1}/{total_pages} • {footer}")
 
     component = Components()

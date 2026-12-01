@@ -9,6 +9,7 @@ from boto3.dynamodb.conditions import Attr
 from botocore.exceptions import ClientError
 
 from dao import set_default
+from rating import enabled as rating_enabled
 
 table_name = "QueueTable"
 
@@ -20,7 +21,8 @@ class QueueRecord:
       team_1_channel_id: str, team_2_channel_id: str, message_id: str = None, channel_id: str = None, channel_config: dict = None, waitlist: list = None,
       is_team_queue: bool = False, team_1_id: str = None, team_2_id: str = None,
       is_bracket: bool = False, tournament_id: str = None, bracket_match_id: str = None, bracket: dict = None,
-      map_hosts: list = None, match_id: str = None, rating_result: str = None, draft_mode: str = None):
+      map_hosts: list = None, match_id: str = None, rating_result: str = None, draft_mode: str = None,
+      rating_quote: dict = None):
     self.guild_id = guild_id
     self.queue_id = queue_id
     self.team_1 = team_1
@@ -61,12 +63,14 @@ class QueueRecord:
     self.match_id = match_id
     self.rating_result = rating_result
     self.draft_mode = draft_mode
+    self.rating_quote = rating_quote
 
 
   def clear_queue(self, reset_expiry: bool = True):
     self.match_id = None
     self.rating_result = None
     self.draft_mode = None
+    self.rating_quote = None
     self.team_1 = list()
     self.team_2 = list()
     self.queue = list()
@@ -124,6 +128,13 @@ class QueueDao:
     # Persist identity before any result can be voted on; retries reuse this ID.
     if not queue_record.match_id and queue_record.team_1 and queue_record.team_2:
       queue_record.match_id = str(uuid.uuid4())
+    if (rating_enabled() and not queue_record.is_team_queue
+        and len(queue_record.team_1) == 4 and len(queue_record.team_2) == 4):
+      from dao.RatingDao import RatingDao
+      quote = queue_record.rating_quote
+      fingerprint = RatingDao.fingerprint("solo", queue_record.team_1, queue_record.team_2)
+      if not quote or quote["match_id"] != queue_record.match_id or quote["fingerprint"] != fingerprint:
+        queue_record.rating_quote = RatingDao().quote_solo(queue_record)
     item = dict(queue_record.__dict__, version=current_version + 1)
     json_ = json.dumps(item, default=set_default)
     print(f'Putting following queue_record: {json_}')
@@ -208,7 +219,8 @@ class QueueDao:
                        waitlist=waitlist,
                        is_team_queue=is_team_queue, team_1_id=team_1_id, team_2_id=team_2_id,
                        is_bracket=is_bracket, tournament_id=tournament_id, bracket_match_id=bracket_match_id, bracket=bracket,
-                       match_id=response.get("match_id"),rating_result=response.get("rating_result"),draft_mode=response.get("draft_mode"))
+                       match_id=response.get("match_id"),rating_result=response.get("rating_result"),draft_mode=response.get("draft_mode"),
+                       rating_quote=response.get("rating_quote"))
 
   def get_queues_by_prefix(self, guild_id: str, prefix: str):
     """Return all queue records whose queue_id starts with prefix. Used to

@@ -4,12 +4,10 @@ The goal is for the 8s leaderboard to reflect estimated skill in a small group o
 
 ## Rating changes
 
-- Replace the old public SR system with a model that estimates ability from team wins/losses and keeps uncertainty between recurring teammates. It is the default and only production rating path, with no opt-in flag or selectable legacy mode. The model is a joint Gaussian team-probit approximation, not TrueSkill 2.
-- Rank qualified players by estimated ability, not accumulated points or match count. Public SR is `max(0, round(350 + 20 * (mu - 25)))`.
-- Show confidence separately. Players qualify after **20 matches in the new season and sigma <= 6**; qualification never grants points or overwrites their skill estimate.
-- Remove daily loss forgiveness, placement bonuses, and direct inactivity SR decay under the new system. Inactivity gets a label after 28 days; elapsed time can increase uncertainty at the next result.
-- Keep solo and premade-team ratings separate. Preserve the existing eight rank icons and SR bands, with continuous boundaries so fractional SR cannot accidentally receive the highest rank.
-- Flag uncertain ordering between close players. Because estimates retain correlations, later results can affect previously related players, and an individual is not guaranteed an SR increase after every team win.
+- Solo 4v4 uses one public rating per player, starting at 350. Win odds use the final rosters and a confidence estimate that depends on each player's completed games.
+- Everyone on the winning side receives the same signed SR change. Each opponent loses that amount. Store updates at full precision and round the shared change for display. A player in their first game and a veteran on the same team earn the same payout.
+- Solo players receive a numbered rank after game one. There is no placement award, loss forgiveness or inactivity deduction. Ratings change only for the eight participants.
+- Premade team ratings retain the joint Gaussian model in their own namespace, including its confidence and qualification rules. Both ladders keep their existing rank icons.
 
 ## Matchmaking and existing features
 
@@ -29,7 +27,9 @@ The goal is for the 8s leaderboard to reflect estimated skill in a small group o
 - Keep legacy rating values intact for rollback.
 - Record pending notifications when Discord delivery fails. Discord messages and tournament-wide championship side effects are still outside the rating transaction and may require reconciliation.
 
-## Validation
+## Historical validation of the joint model
+
+These results refer to the earlier branch. Check the current solo rule separately with the [offline replay and repository test commands](RATING_V2.md#reproduction-and-validation).
 
 - **240 tests passed on both Python 3.9 and 3.12 in [GitHub Actions](https://github.com/eZe-jreyes334/discord-lambda-8s-test/actions/runs/41693948786):** 176 historical/upstream reference tests and 64 production-default tests using real rating math, emulated DynamoDB, and configuration checks. The production suite runs without a mode flag. No tests failed or were skipped.
 - Compare legacy behavior, default TrueSkill, OpenSkill variants, and joint-model settings across **3,456 held-out model/scenario runs**.
@@ -39,7 +39,7 @@ The goal is for the 8s leaderboard to reflect estimated skill in a small group o
 
 ## Deployment and rollback
 
-**This replaces the SR system entirely. Deploying the release uses the new model; legacy is not an available production mode.** Existing legacy values remain archived, but they do not determine the new leaderboard.
+Solo uses the shared-payout rule, while premade teams continue on the joint model. If the guild has an existing joint-model solo snapshot, select a fresh `RATING_SOLO_SEASON` and preserve the existing `RATING_SEASON` for premade teams.
 
 Before deployment, provision the dedicated DynamoDB rating table and permissions, finish/cancel active lobbies, and set `RATING_TABLE` and `RATING_SEASON` in the DEV/PROD GitHub environment. Both workflows check that the table is ACTIVE with the required String keys before changing Lambda. Source deployment waits for dependencies. Missing configuration fails clearly instead of falling back to the old system. Merging to master triggers the existing production workflow, so storage and IAM must be prepared first. The deployment identity needs `dynamodb:DescribeTable` for the check; the runtime role needs the permissions documented in the migration guide.
 

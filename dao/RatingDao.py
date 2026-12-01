@@ -14,6 +14,7 @@ from boto3.dynamodb.types import TypeSerializer
 from botocore.exceptions import ClientError
 
 from rating.model import SkillState
+from rating.state import outcome_fields, state_type
 
 
 class RatingConflict(RuntimeError):
@@ -28,10 +29,13 @@ class RatingDao:
     def __init__(self, client=None, table_name=None, season=None):
         self.table_name = table_name or os.environ.get("RATING_TABLE")
         self.season = season or os.environ.get("RATING_SEASON", "v2-1")
+        self.solo_season = season or os.environ.get("RATING_SOLO_SEASON", self.season)
         if not self.table_name:
             raise ValueError("RATING_TABLE is required for skill ratings; configure the table before deployment. Legacy SR fallback is disabled.")
         if not self.season or len(self.season)>64 or "#" in self.season:
             raise ValueError("RATING_SEASON must be 1-64 characters without #")
+        if not self.solo_season or len(self.solo_season)>64 or "#" in self.solo_season:
+            raise ValueError("RATING_SOLO_SEASON must be 1-64 characters without #")
         # Match the existing queue/team DAOs: all transaction tables share a region.
         self.client = client or boto3.client("dynamodb",region_name="us-east-1")
         self.serializer = TypeSerializer()
@@ -48,13 +52,26 @@ class RatingDao:
     def snapshot_key(self, namespace):
         if namespace not in ("solo","team"):
             raise ValueError("Unknown rating namespace")
-        return f"STATE#{self.season}#{namespace}"
+        season = self.solo_season if namespace == "solo" else self.season
+        return f"STATE#{season}#{namespace}"
 
     def load(self,guild_id,namespace="solo"):
+        model = state_type(namespace)
         item=self._get(guild_id,self.snapshot_key(namespace))
         if not item:
-            return SkillState(),0
-        return SkillState.from_dict(json.loads(item["payload"])),int(item["version"])
+            return model(),0
+        data = json.loads(item["payload"])
+        if namespace == "solo" and data.get("schema_version") == SkillState.schema_version:
+            raise ValueError("Existing solo snapshot uses joint ratings. Replay the season into a new "
+                             "RATING_SOLO_SEASON before enabling shared solo SR, or start a new solo season.")
+        return model.from_dict(data),int(item["version"])
+
+    def quote_solo(self, queue):
+        """Capture the team's forecast while the finalized roster is saved."""
+        state, version = self.load(queue.guild_id, "solo")
+        return dict(match_id=queue.match_id, season=self.solo_season, state_version=version,
+                    fingerprint=self.fingerprint("solo", queue.team_1, queue.team_2),
+                    team_1_probability=str(state.predict(queue.team_1, queue.team_2)))
 
     @staticmethod
     def fingerprint(namespace,winners,losers):
@@ -82,18 +99,38 @@ class RatingDao:
         timestamp=int(time.time()) if timestamp is None else int(timestamp)
         # Live requests may race by seconds. The state version defines serialization.
         timestamp=max(timestamp,state.timestamp)
-        probability=state.update(winners,losers,timestamp,captains=captains)
+        season = self.solo_season if namespace == "solo" else self.season
+        quote = getattr(queue_before, "rating_quote", None) if namespace == "solo" else None
+        if quote is not None:
+            if (quote["season"] != season or quote["match_id"] != match_id
+                    or quote["fingerprint"] != self.fingerprint("solo", queue_before.team_1, queue_before.team_2)):
+                raise ResultMismatch("The solo rating quote does not match this season, match and draft")
+            p1 = float(quote["team_1_probability"])
+            if set(winners) == set(queue_before.team_1) and set(losers) == set(queue_before.team_2):
+                winner_probability = p1
+            elif set(winners) == set(queue_before.team_2) and set(losers) == set(queue_before.team_1):
+                winner_probability = 1 - p1
+            else:
+                raise ResultMismatch("The solo result does not match the drafted teams")
+            probability=state.update(winners,losers,timestamp,captains=captains,
+                                     winner_probability=winner_probability)
+        else:
+            probability=state.update(winners,losers,timestamp,captains=captains)
         snapshot=dict(guild_id=guild_id,record_id=self.snapshot_key(namespace),version=version+1,
                       payload=json.dumps(state.to_dict(),separators=(",",":"),allow_nan=False))
         receipt=dict(guild_id=guild_id,record_id="MATCH#"+match_id,match_id=match_id,
-                     schema_version=2,season=self.season,namespace=namespace,
-                     model="joint-probit-adf-v1",maps=list(queue_before.maps),
+                     season=season,namespace=namespace,maps=list(queue_before.maps),
                      draft_mode=queue_before.draft_mode or "unknown",captains=list(captains),
                      rosters={"A":list(queue_before.team_1),"B":list(queue_before.team_2)},
                      fingerprint=fingerprint,winners=winners,losers=losers,
                      timestamp=timestamp,queue_id=queue_before.queue_id,state_version=version+1,
                      predicted_winner_probability=str(probability),
                      notification_status="pending")
+        receipt.update(outcome_fields(state, winners, losers))
+        if namespace == "solo":
+            receipt["prediction_source"] = "draft" if quote else "pre_result"
+            if quote:
+                receipt["quote_state_version"] = int(quote["state_version"])
         from dao import set_default
         after=json.loads(json.dumps(queue_after.__dict__,default=set_default))
         after["version"]=int(queue_before.version)+1

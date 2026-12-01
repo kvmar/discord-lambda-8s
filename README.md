@@ -1,8 +1,8 @@
 # CoD 8s skill-rating overhaul
 
-Implementation and evaluation: [Skill rating design, audit, and migration](docs/RATING_V2.md), [validation results](docs/VALIDATION.md).
+Solo 4v4 uses public SR and one prediction for the two drafted teams. Everybody starts at 350. Each winner earns the same amount and each opponent loses that amount. Players appear in rank order after game one. Premade teams have a separate rating model and leaderboard.
 
-Skill ratings replace the old accumulated SR system by default. There is no production legacy-mode switch. Provision the required rating table and review the migration before deploying; both deployment workflows validate the table before changing Lambda. Rollback means restoring the previous release, with legacy data retained for that purpose.
+Start with the [solo scoring rules and offline trial](docs/RATING_V2.md#solo-4v4). An existing joint-model solo season needs a fresh `RATING_SOLO_SEASON` before activating the new rules. The [rollout and rollback procedure](docs/RATING_V2.md#storage-migration-deployment-and-rollback) covers the required rating table, receipts and existing premade season. The [earlier validation report](docs/VALIDATION.md) covers the joint model.
 
 # Discord Lambda Py
 A template for Discord bot creation using AWS Lambda and API Gateway. This project attempts to offer similar functionality as the [`slash-create`](https://github.com/Snazzah/slash-create) JavaScript library but in a serverless, Python environment.

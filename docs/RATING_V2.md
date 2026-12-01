@@ -10,33 +10,29 @@ credentials, or historical match results were accessed during that work.
 Deploying this release uses the new SR system. Complete the migration steps below
 before deploying; repository publication alone is not a live deployment.
 
-## Decision
+## Solo 4v4
 
-Use an outcome-only **joint Gaussian team-probit model**, with the same additive
-team-performance likelihood as classic TrueSkill, retaining the covariance
-between players instead of discarding it after each match. This is a small,
-standard-library implementation of Gaussian assumed-density filtering, **not
-TrueSkill 2**, and not an exact Bayesian posterior after a sequence of games.
+In the `solo` namespace each player starts at 350 SR. The captain draft or automatic team selection establishes the two rosters. The bot uses those players' public ratings at full precision to calculate one pregame win probability per side. Each player earns a numbered rank after their first completed game. Time away costs zero SR.
 
-For 15–25 recurring players, keeping a 25×25 covariance matrix is inexpensive.
-It addresses an important weakness of independent player estimates: results
-can reveal that a team is good while providing little evidence about which of
-its members is better. This model preserves uncertainty in those unresolved
-directions. It does not penalize someone simply for having regular teammates.
+For player `i`, let `r_i` be their SR and `n_i` their games played before the result. A newcomer's rating has greater uncertainty. The defaults are
 
-Public SR is a linear display of posterior mean ability. Confidence is shown
-separately, and players qualify after **20 matches in the new season and sigma <= 6**. These
-qualification thresholds are deliberate product choices, not universal statistical
-constants. Ten forced wins against established opponents still produced high
-estimated ability in testing, so a ten-game qualification rule was rejected.
-Twenty wins can also be lucky: no outcome-only model can certify talent or
-detect collusion from the same observations that would indicate genuine skill.
+```text
+sigma_i = 100 / sqrt(1 + n_i / 10)
+variance = sum(100^2 + sigma_i^2 for all eight players)
+p_A = Phi((sum(r_i on A) - sum(r_i on B)) / sqrt(variance))
+```
 
-The skill model is the **only production rating system**, active without an opt-in
-flag. `RATING_SYSTEM=legacy` is rejected instead of selecting old SR. The former
-`v2` value is accepted only for configuration compatibility; it selects the same
-required skill model. The internal schema version and existing snapshot keys stay
-unchanged, so this default change does not discard a previously created snapshot.
+`Phi` is the standard normal cumulative distribution function. The fixed 100 in the variance represents performance variation per player. Equal team totals give both sides 50%. With unequal totals, greater uncertainty brings the prediction closer to 50%. The confidence schedule is a modeling assumption that can be checked against future games.
+
+Team A's change is `20 * (result_A - p_A)`, where `result_A` is 1 for a win and 0 for a loss. Apply this change to all four players on A and its negative to each opponent. At 60% odds a win earns each member of A 8 SR, and a loss costs each member 12 SR. Store full precision, including any rating below zero, and round the posted team change once per side. The difference between two independently rounded public SR totals can differ from the posted change by one point. Other players' ratings stay fixed. An inactive label appears after 28 days away.
+
+To trial the rule beside a live ladder, replay the same captain-picked rosters in a test environment or with the offline command below. Keep a stable match ID, UTC Unix timestamp and player IDs for each result. Compare the odds recorded before each game with its eventual winner. Verify that everyone on the same team received the same signed change, each player earned a rank after one game, and a retry of the same match left all eight ratings intact.
+
+## Premade teams
+
+In the `team` namespace a premade team is one rated entity. Its estimate uses the joint Gaussian team-probit model described below. Public SR displays the posterior mean by default. Competitive rank requires 20 team games and `sigma <= 6`. The leaderboard shows provisional teams with their current SR. An existing premade season can continue when a new solo season starts.
+
+`RATING_SYSTEM=legacy` is rejected. The former `v2` setting continues to select the namespace-specific rating rules.
 
 The dedicated `RATING_TABLE` is required. Both deployment workflows validate its
 existence, ACTIVE status, and String partition/sort keys before changing Lambda
@@ -49,12 +45,12 @@ previous application release, not a second selectable leaderboard.
 | Area | Confirmed behavior and consequence | Change |
 |---|---|---|
 | Leaderboard | Sorted accumulated, inactivity-adjusted `sr`, not estimated ability | v2 reads one authoritative skill snapshot |
-| Free daily loss | At even odds, one win and one forgiven loss nets +10 SR | No points account or loss forgiveness in v2 |
+| Free daily loss | At even odds, one win and one forgiven loss nets +10 SR | On the shared solo ladder an even matchup pays +10 or −10 to each participant |
 | Inactivity | After seven days, subtracts 10 SR/day; returning matches commit the decay | No direct SR decay; show inactive after 28 days |
 | Win odds | Each player compared to the average conservative rating of all eight players | Probability of one team's summed performance exceeding the other |
-| Custom K | Multiplies updated mu but leaves sigma from a different posterior | No custom K or experience multiplier in v2 |
+| Custom K | Multiplies updated mu but leaves sigma from a different posterior | Solo uses one payout scale per match. Premade teams use the joint update |
 | Scale mismatch | `elo > 1800/2100` checks use raw mu, normally around 25 | Removed from v2 entirely |
-| Placement | Tenth solo game/first premade game seeds a band midpoint with Diamond cap | Continuous SR; qualification never overwrites skill |
+| Placement | Tenth solo game/first premade game seeds a band midpoint with Diamond cap | Solo ranks start at game one. Premade qualification does not overwrite SR |
 | Rank gaps | Inclusive ranges leave 99.5, 199.5, etc. unmatched and return the highest rank | Floor-based continuous bands; 700+ remains highest |
 | Solo result | Clears queue before rating; rates even when the clear's conditional write fails | v2 snapshot, receipt and queue transition in one transaction |
 | Player saves | Eight independent writes can partially succeed; conditional conflicts ignored | v2 never writes eight separate rating records |
@@ -74,7 +70,7 @@ an incomplete, mathematically incorrect Glicko-2 sketch. It has been replaced.
 The earlier assertions about top-rank exclusivity and 15–20-game convergence
 were not evidence that the old implementation achieved those outcomes.
 
-## Models considered
+## Earlier joint-model evaluation
 
 | Approach | Fit for this bot | Evaluation/decision |
 |---|---|---|
@@ -93,7 +89,9 @@ is **not measured accuracy on this CoD community**. OpenSkill/default TrueSkill
 were compared at documented defaults, not exhaustively tuned to these generators.
 This is not proof that the selected model dominates every implementation/dataset.
 
-## Final formulas and defaults
+## Joint-model formulas and defaults
+
+This section documents the premade team engine and the historical solo configuration used in the joint-model benchmarks. Current solo matches use the [shared payout](#solo-4v4).
 
 For a guild and rating namespace, keep a skill vector `m` and covariance `C`.
 New players start with `mu=25`, `sigma=25/3`, independent of existing players.
@@ -105,7 +103,7 @@ Performance noise is `beta=25/6` per player. With elapsed calendar days `dt`:
 
 ```text
 C_prior = C + 0.25 * dt * I
-c²      = xᵀ C_prior x + 8 beta²        (4v4 solo)
+c²      = xᵀ C_prior x + 8 beta²        (historical 4v4 benchmark)
 P(A wins) = Phi(xᵀ m / c)
 ```
 
@@ -199,10 +197,13 @@ deliberate loss trading from genuine surprise wins using outcomes alone.
    action. Scope permissions to the actual table ARNs. Existing leaderboard
    queries and other bot permissions still apply. The deployment identity also
    needs `dynamodb:DescribeTable` on the rating table for the pre-deployment check.
-4. Set `RATING_TABLE=<dedicated table>` and a reviewed
-   `RATING_SEASON` such as `v2-1` as GitHub environment variables in DEV/PROD.
-   Both Lambda workflows now pass these variables into their explicit environment
-   maps. There is no mode switch. Remove any old `RATING_SYSTEM=legacy` application
+4. Set `RATING_TABLE=<dedicated table>` and the premade `RATING_SEASON` as
+   environment variables. Solo uses `RATING_SOLO_SEASON` when configured and
+   otherwise uses `RATING_SEASON`. If that season has an existing joint-model
+   solo snapshot, set `RATING_SOLO_SEASON` to a fresh ID such as `solo-shared-1`.
+   Preserve the previous snapshot and choose whether to seed the new season
+   with reviewed historical outcomes or start everyone at 350. Keep the premade
+   season ID to carry its standings forward. Remove any old `RATING_SYSTEM=legacy` application
    setting. The deployment check reads the table's schema before either upload job
    runs; source deployment also waits for dependency deployment. Configure the
    Lambda role's permissions separately: the table check does not prove the runtime
@@ -220,10 +221,12 @@ deliberate loss trading from genuine surprise wins using outcomes alone.
    An operator can install it into an empty new season while the bot is paused,
    with conditional create-only writes and receipt verification before activation.
    There is intentionally no automatic production importer in this patch.
-7. Snapshot `schema_version=2` and the full numerical configuration are stored
-   together. Loading an unsupported/corrupt snapshot fails closed; it never resets
-   players silently. Runtime default changes do not reinterpret existing states.
-   A 64-entity limit bounds item sizes; this implementation targets small pools.
+7. Shared-payout solo snapshots use schema 3 and model `shared-team-sr-v1`.
+   Premade joint-model snapshots use schema 2. An incompatible solo snapshot
+   raises an error and retains its data. Keep the old season and its receipts
+   available for rollback. Match receipt IDs span seasons within a guild.
+   Trial previously committed results offline or on an isolated test table so
+   the trial cannot conflict with production receipts.
 8. Rollback: stop accepting results, restore the reviewed previous application
    release and its deployment configuration, and restore data if necessary.
    A mode flag cannot reactivate old SR in this release. Original values remain available,
@@ -263,8 +266,10 @@ python -m tools.benchmark_ratings --seeds 2 --start-seed 0 --matches 200 --outpu
 python -m tools.benchmark_ratings --seeds 8 --start-seed 100 --matches 400 --output docs/benchmark-evaluation.json
 python -m tools.stress_ratings
 
-python -m tools.replay_ratings --input authorized-results.jsonl --output reviewed-new-season.json --guild YOUR_GUILD_ID --season reviewed-v2
+python -m tools.replay_ratings --namespace solo --input authorized-results.jsonl --output reviewed-new-season.json --guild YOUR_GUILD_ID --season solo-shared-1
 ```
+
+The solo replay reads one JSON object per line, in chronological order, with `match_id`, `timestamp`, and two arrays `winners` and `losers`, each containing four distinct stable player IDs. Resolve Discord display names and aliases before preparing a production import. The output is an offline review bundle.
 
 Run the two test suites in **separate processes**. The inherited historical conftest
 replaces third-party modules and explicitly selects historical reference paths
@@ -285,7 +290,7 @@ Every prediction is made before updating on that outcome. Generators include
 both probit and variance-matched logistic outcomes; models also face unmodelled
 noise in draft scenarios. Full results, not only favorable scenarios, are retained.
 Reported ranking correlations include all simulated players, including those
-who would be provisional in the actual UI; they are model-recovery metrics.
+marked provisional by the earlier joint-model qualification rule.
 
 The benchmark covers 15/20/25-player pools, weighted participation, balanced
 rosters, captain-style snake drafts, fixed pods, carried teammates, strongest-vs-

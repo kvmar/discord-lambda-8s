@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from tools.replay_ratings import replay
 
@@ -34,3 +36,48 @@ def test_empty_or_sr_only_history_cannot_seed_skill():
         replay([],'g','new')
     with pytest.raises(KeyError):
         replay([{'player_id':'a','sr':800}],'g','new')
+
+
+def test_replay_selects_same_solo_state_and_awards_as_live():
+    from rating.solo import SoloState
+
+    first=event()
+    bundle=replay([first,first],'g','new')
+    receipt=bundle['receipts'][0]
+    state=SoloState.from_dict(json.loads(bundle['snapshot']['payload']))
+    assert bundle['schema_version']==receipt['schema_version']==state.schema_version
+    assert receipt['model']==state.model_id
+    assert receipt['displayed_winner_delta']==10
+    assert receipt['displayed_loser_delta']==-10
+    for player in first['winners']:
+        assert state.summary(player)['sr']==360
+        assert state.summary(player)['eligible']
+    for player in first['losers']:
+        assert state.summary(player)['sr']==340
+
+
+def test_replay_keeps_original_premade_model():
+    from rating.model import SkillState
+
+    match={'match_id':'m','timestamp':1000,'winners':['wolves'],'losers':['hawks']}
+    bundle=replay([match],'g','new',namespace='team')
+    state=SkillState.from_dict(json.loads(bundle['snapshot']['payload']))
+    receipt=bundle['receipts'][0]
+    assert all(record['schema_version']==2 for record in (receipt,bundle))
+    assert receipt['model']=='joint-probit-adf-v1'
+    assert 'displayed_winner_delta' not in receipt
+    assert state.summary('wolves')['wins']==1
+    assert not state.summary('wolves')['eligible']
+
+
+def test_replay_honors_frozen_live_quote_and_rejects_conflicting_copy():
+    quoted=dict(event(),prediction_source='draft',model='shared-team-sr-v1',
+                predicted_winner_probability='0.6',quote_state_version=0)
+    bundle=replay([quoted],'g','new')
+    receipt=bundle['receipts'][0]
+    assert float(receipt['predicted_winner_probability'])==.6
+    assert receipt['displayed_winner_delta']==8
+    assert receipt['prediction_source']=='draft' and receipt['quote_state_version']==0
+    assert replay([receipt],'g','new')==bundle
+    with pytest.raises(ValueError,match='conflicting'):
+        replay([quoted,dict(quoted,predicted_winner_probability='0.5')],'g','new')

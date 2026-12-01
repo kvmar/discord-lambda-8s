@@ -15,9 +15,18 @@ def test_one_transaction_and_duplicate_noop(database,match):
     assert changed and after.queue==['next'] and after.team_1==[]
     assert commit_result(match,'A',store)[0] is False
     state,version=store.load('g')
-    assert version==1 and all(n==1 for n in state.games)
+    assert version==1 and all(state.summary(pid)['games']==1 for pid in state.ids)
     assert qd.get_queue('g','q').match_id is None
-    assert store.receipt('g',match.match_id)['notification_status']=='pending'
+    receipt=store.receipt('g',match.match_id)
+    assert receipt['notification_status']=='pending'
+    assert receipt['model']==state.model_id=='shared-team-sr-v1'
+    assert receipt['schema_version']==3
+    assert float(receipt['predicted_winner_probability'])==0.5
+    assert (receipt['displayed_winner_delta'],receipt['displayed_loser_delta'])==(10,-10)
+    for players, delta in ((receipt['winners'],10),(receipt['losers'],-10)):
+        for player in players:
+            view=state.summary(player)
+            assert (view['sr'],view['delta'],view['eligible'])==(350+delta,delta,True)
 
 
 def test_opposite_retry_rejected(database,match):
@@ -25,6 +34,64 @@ def test_opposite_retry_rejected(database,match):
     commit_result(match,'A',store)
     with pytest.raises(ResultMismatch):
         commit_result(match,'B',store)
+
+
+def test_saved_payout_survives_another_result_and_vote_write(database,match):
+    _,store,queues=database
+    # Two already-drafted matches may report in the opposite order.
+    other=deepcopy(match)
+    other.queue_id='second'
+    other.version=0
+    other.match_id=None
+    other.rating_quote=None
+    queues.put_queue(other)
+    assert commit_result(other,'A',store)[0]
+    refreshed=queues.get_queue('g',match.queue_id)
+    state,_=store.load('g')
+    assert state.predict(refreshed.team_1,refreshed.team_2)>.5
+    refreshed.team1_votes=['0']
+    queues.put_queue(refreshed)
+    assert commit_result(refreshed,'A',store)[0]
+    receipt=store.receipt('g',refreshed.match_id)
+    assert float(receipt['predicted_winner_probability'])==.5
+    assert (receipt['displayed_winner_delta'],receipt['displayed_loser_delta'])==(10,-10)
+    assert not commit_result(refreshed,'A',store)[0]
+    updated,version=store.load('g')
+    assert version==2 and updated.summary('0')['sr']==370
+
+
+def test_existing_unquoted_match_still_rates_once(database,match):
+    _,store,queues=database
+    queues.table.update_item(Key={'guild_id':'g','queue_id':match.queue_id},
+                             UpdateExpression='REMOVE rating_quote')
+    old_queue=queues.get_queue('g',match.queue_id)
+    assert old_queue.rating_quote is None
+    assert commit_result(old_queue,'B',store)[0]
+    receipt=store.receipt('g',match.match_id)
+    assert receipt['prediction_source']=='pre_result'
+    assert receipt['displayed_winner_delta']==10
+    assert not commit_result(old_queue,'B',store)[0]
+
+
+def test_old_solo_snapshot_is_preserved_and_team_season_can_stay_put(database,monkeypatch):
+    from rating.model import SkillState
+
+    client,live,_=database
+    old=SkillState()
+    old.update(['one'],['two'],1000)
+    previous=json.dumps(old.to_dict())
+    for namespace in ('solo','team'):
+        client.put_item(TableName=live.table_name,Item=live._encode(dict(
+            guild_id='g',record_id=live.snapshot_key(namespace),version=1,payload=previous)))
+    with pytest.raises(ValueError,match='RATING_SOLO_SEASON'):
+        live.load('g','solo')
+    monkeypatch.setenv('RATING_SOLO_SEASON','new-solo')
+    switched=RatingDao(client=client)
+    solo,version=switched.load('g','solo')
+    assert version==0 and solo.model_id=='shared-team-sr-v1'
+    team,version=switched.load('g','team')
+    assert version==1 and team.summary('one')['wins']==1
+    assert live._get('g',live.snapshot_key('solo'))['payload']==previous
 
 
 def test_stale_queue_rolls_back_snapshot_and_receipt(database,match):
@@ -71,7 +138,7 @@ def test_no_receipt_expiry_or_season_replay(database,match):
     _,store,_=database
     commit_result(match,'A',store)
     assert 'ttl' not in store.receipt('g',match.match_id)
-    store.season='new-season'
+    store=RatingDao(client=store.client,season='new-season')
     assert commit_result(match,'A',store)[0] is False
     assert store.load('g')[1]==0
 
@@ -123,6 +190,9 @@ def test_premade_ratings_separate_and_statuses_atomic(database,match):
     assert database[1].load('g','solo')[1]==0
     state,version=database[1].load('g','team')
     assert version==1 and state.summary('team-b')['wins']==1
+    receipt=database[1].receipt('g',match.match_id)
+    assert receipt['model']=='joint-probit-adf-v1' and receipt['schema_version']==2
+    assert 'displayed_winner_delta' not in receipt
     assert td.get_team('g','team-a').status=='idle'
     assert td.get_team('g','team-b').status=='idle'
 

@@ -1,4 +1,6 @@
-# Validation record: CoD 8s rating overhaul
+# Historical validation of the joint Gaussian rating model
+
+The figures below describe the earlier joint-model branch, including its solo qualification policy. Premade teams continue to use this model. See the [current solo 4v4 rules and replay](RATING_V2.md#solo-4v4) for the shared-payout implementation.
 
 Recorded November 3, 2026. Source fork snapshot: `8715e2c8af661cc6469f3343a186b01a8b2c93a4`.
 The simulation evidence and baseline checks below were completed locally before repository publication. The default-system revision added 10 checks and passed all 240 tests on both Python 3.9 and 3.12 in GitHub Actions. No production data was read or live Discord/AWS calls made during the tests.
