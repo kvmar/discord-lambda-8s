@@ -31,14 +31,16 @@ jobs:
           RATING_SOLO_SEASON: ${{ vars.RATING_SOLO_SEASON }}
         run: python -m tools.deploy_lambda DiscordApiLambda
 
-  upload_deps:
+  deploy:
     needs: validate_rating_storage
     environment: DEV
     if: github.repository != 'jaARke/discord-lambda-py'
-    outputs:
-      layer_arn: ${{ steps.publish.outputs.layer_arn }}
-    name: Upload Dependencies
+    name: Publish dependencies and deploy source
     runs-on: ubuntu-22.04
+    env:
+      release_bucket: discord-api-dep
+      release_id: deps.zip
+      release_layer: discordapideps
 
     steps:
       - name: Checkout
@@ -56,13 +58,8 @@ jobs:
         with:
           python-version: 3.9
 
-      - name: Upload Dependencies
-        id: publish
+      - name: Package and upload dependencies
         env:
-          release_bucket: discord-api-dep
-          release_bucket_uri: s3://discord-api-dep
-          release_id: deps.zip
-          release_layer: discordapideps
           APP_ID: ${{ secrets.APP_ID }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
@@ -79,35 +76,13 @@ jobs:
           sudo rm -rf python/lib/python3.9/site-packages/botocore
           zip --quiet -r $release_id python CommandRegistry.pickle
 
-          echo "Uploading $release_id to $release_bucket_uri"
-          aws s3 cp $release_id $release_bucket_uri
-          layer_arn=$(aws lambda publish-layer-version --layer-name "$release_layer" --content "S3Bucket=$release_bucket,S3Key=$release_id" --compatible-runtimes python3.9 --query LayerVersionArn --output text)
-          echo "layer_arn=$layer_arn" >> "$GITHUB_OUTPUT"
-
-  upload_source:
-    needs: [validate_rating_storage, upload_deps]
-    environment: DEV
-    if: github.repository != 'jaARke/discord-lambda-py'
-    name: Upload Source
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v2
-      
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v1
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: us-east-1
+          aws s3 cp "$release_id" "s3://$release_bucket/$release_id"
 
       - name: Package tracked source
         run: git archive --format=zip --output=bundle.zip HEAD
 
-      - name: Deploy source and dependency layer
+      - name: Publish layer and deploy source
         env:
-          PUBLISHED_LAYER: ${{ needs.upload_deps.outputs.layer_arn }}
           APP_ID: ${{ secrets.APP_ID }}
           PUBLIC_KEY: ${{ secrets.PUBLIC_KEY }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
@@ -116,4 +91,7 @@ jobs:
           RATING_TABLE: ${{ vars.RATING_TABLE }}
           RATING_SEASON: ${{ vars.RATING_SEASON }}
           RATING_SOLO_SEASON: ${{ vars.RATING_SOLO_SEASON }}
-        run: python -m tools.deploy_lambda DiscordApiLambda --layer "$PUBLISHED_LAYER" --archive bundle.zip
+        run: |
+          set -euo pipefail
+          layer_arn=$(aws lambda publish-layer-version --layer-name "$release_layer" --content "S3Bucket=$release_bucket,S3Key=$release_id" --compatible-runtimes python3.9 --query LayerVersionArn --output text)
+          python -m tools.deploy_lambda DiscordApiLambda --layer "$layer_arn" --archive bundle.zip
