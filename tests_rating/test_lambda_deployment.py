@@ -15,7 +15,15 @@ VARS = {"RATING_TABLE": "ratings", "CUSTOM": 'a,b="c"', "BOT_TOKEN": "token,with
 
 def configuration():
     return {"RevisionId": "before", "Runtime": "python3.9", "Architectures": ["x86_64"],
+            "CodeSha256": "previous-code-hash", "Timeout": 30, "State": "Active",
+            "LastUpdateStatus": "Successful", "LastModified": "2026-12-08T19:00:00+0000",
             "Environment": {"Variables": dict(VARS)}, "Layers": [{"Arn": OTHER}, {"Arn": LAYER + ":2"}]}
+
+
+def settled_configuration():
+    return dict(configuration(), RevisionId="settled", LastModified="2026-12-08T20:00:00+0000",
+                Layers=[{"Arn": OTHER}, {"Arn": LAYER + ":3"}],
+                Environment={"Variables": dict(VARS, RATING_SOLO_SEASON="solo-A")})
 
 
 class DeploymentTest(unittest.TestCase):
@@ -103,7 +111,7 @@ class DeploymentTest(unittest.TestCase):
         def cli(*args):
             calls.append(args)
             if args[0] == "get-function-configuration":
-                return configuration()
+                return settled_configuration() if request_paths else configuration()
             if args[0] == "update-function-configuration":
                 path = Path(args[args.index("--cli-input-json") + 1][len("file://"):])
                 request_paths.append(path)
@@ -113,7 +121,7 @@ class DeploymentTest(unittest.TestCase):
                     "Layers": [OTHER, LAYER + ":3"],
                     "Environment": {"Variables": dict(VARS, RATING_SOLO_SEASON="solo-A")},
                 })
-                return "after"
+                return "acknowledged"
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(deploy_lambda, "aws", side_effect=cli), \
                 patch.object(deploy_lambda, "check_rating_storage") as storage:
@@ -123,14 +131,52 @@ class DeploymentTest(unittest.TestCase):
             storage.assert_called_once_with(dict(VARS, RATING_SOLO_SEASON="solo-A"))
             self.assertEqual([args[0] for args in calls], [
                 "wait", "get-function-configuration", "update-function-configuration",
-                "wait", "update-function-code", "wait",
+                "wait", "get-function-configuration", "update-function-code", "wait",
             ])
-            update = calls[4]
-            self.assertEqual(update[update.index("--revision-id") + 1], "after")
+            update = calls[5]
+            self.assertEqual(update[update.index("--revision-id") + 1], "settled")
             self.assertEqual(update[update.index("--zip-file") + 1], "fileb://" + str(archive.resolve()))
             self.assertIn("--publish", update)
             self.assertNotIn(VARS["BOT_TOKEN"], repr(calls))
             self.assertFalse(request_paths[0].exists())
+
+    def test_concurrent_changes_before_code_upload_stop_the_release(self):
+        changes = {
+            "code replaced": {"CodeSha256": "another-release"},
+            "environment edited": {"Environment": {"Variables": dict(VARS, RATING_SOLO_SEASON="outside-change")}},
+            "environment unreadable": {"Environment": {"Error": {"ErrorCode": "AccessDenied"}}},
+            "layers reordered": {"Layers": [{"Arn": LAYER + ":3"}, {"Arn": OTHER}]},
+            "timeout changed": {"Timeout": 60},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "source.zip"
+            archive.touch()
+            for reason, change in changes.items():
+                settled = dict(settled_configuration(), **change)
+                with self.subTest(reason=reason), patch.object(
+                    deploy_lambda, "aws", side_effect=[None, configuration(), "acknowledged", None, settled]
+                ) as cli, patch.object(deploy_lambda, "check_rating_storage"):
+                    with self.assertRaises((ValueError, RuntimeError)) as caught:
+                        deploy_lambda.deploy("bot", {"RATING_SOLO_SEASON": "solo-A"}, LAYER + ":3", archive)
+                    self.assertNotIn(VARS["BOT_TOKEN"], str(caught.exception))
+                    self.assertEqual([call.args[0] for call in cli.call_args_list], [
+                        "wait", "get-function-configuration", "update-function-configuration",
+                        "wait", "get-function-configuration",
+                    ])
+
+    def test_code_upload_rejects_a_revision_change_after_the_final_read(self):
+        conflict = subprocess.CalledProcessError(254, ["aws", "lambda", "update-function-code"])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            deploy_lambda, "aws", side_effect=[None, configuration(), "acknowledged", None,
+                                               settled_configuration(), conflict]
+        ) as cli, patch.object(deploy_lambda, "check_rating_storage"):
+            archive = Path(tmp) / "source.zip"
+            archive.touch()
+            with self.assertRaises(subprocess.CalledProcessError):
+                deploy_lambda.deploy("bot", {"RATING_SOLO_SEASON": "solo-A"}, LAYER + ":3", archive)
+            operations = [call.args[0] for call in cli.call_args_list]
+            self.assertEqual(operations.count("update-function-code"), 1)
+            self.assertEqual(operations[-1], "update-function-code")
 
     def test_config_error_suppresses_cli_payload(self):
         result = subprocess.CompletedProcess([], 1, b"", VARS["BOT_TOKEN"].encode())

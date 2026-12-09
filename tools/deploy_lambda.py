@@ -13,6 +13,14 @@ from tools.validate_rating_storage import validate_table_description
 MANAGED_VARIABLES = ("APP_ID", "PUBLIC_KEY", "BOT_TOKEN", "BOT_ENV", "VENMO_TOKEN",
                      "RATING_TABLE", "RATING_SEASON", "RATING_SOLO_SEASON")
 
+# Settings this release inherits when it publishes a new function version.
+# AWS can change status, timestamps, and runtime-version metadata during a write.
+INHERITED_SETTINGS = (
+    "Runtime", "Architectures", "Handler", "Role", "MemorySize", "Timeout",
+    "Description", "PackageType", "VpcConfig", "DeadLetterConfig", "KMSKeyArn",
+    "TracingConfig", "FileSystemConfigs", "EphemeralStorage", "LoggingConfig",
+)
+
 
 def merged_variables(configuration, supplied):
     environment = configuration.get("Environment", {})
@@ -66,6 +74,26 @@ def updated_layers(current, published):
     return layers
 
 
+def revision_for_code_upload(before, settled, request):
+    """Use a fresh revision only if it still describes the intended release."""
+    if settled.get("LastUpdateStatus") != "Successful":
+        raise RuntimeError("Lambda configuration changed after the update settled")
+    if settled.get("CodeSha256") != before["CodeSha256"]:
+        raise RuntimeError("Lambda code changed during deployment; stopping before upload")
+    for setting in INHERITED_SETTINGS:
+        if settled.get(setting) != before.get(setting):
+            raise RuntimeError(f"Lambda {setting} changed during deployment; stopping before upload")
+    environment = settled.get("Environment", {})
+    if environment.get("Error") or environment.get("Variables", {}) != request["Environment"]["Variables"]:
+        raise RuntimeError("Cannot verify the deployed Lambda environment; stopping before upload")
+    if [layer["Arn"] for layer in settled.get("Layers", [])] != request["Layers"]:
+        raise RuntimeError("Lambda layers differ from the requested release; stopping before upload")
+    revision = settled.get("RevisionId")
+    if not revision:
+        raise RuntimeError("Lambda did not return a revision for the code upload")
+    return revision
+
+
 def aws(*arguments):
     # Configuration may contain secrets. Keep all successful AWS responses off stdout.
     writes_environment = arguments[0] == "update-function-configuration"
@@ -90,6 +118,8 @@ def deploy(function, supplied, layer=None, archive=None):
     check_rating_storage(variables)
     if layer is None:
         return  # Read-only preflight, before any deployment job publishes or registers.
+    if not current.get("CodeSha256"):
+        raise RuntimeError("Cannot verify the current Lambda code hash; stopping before deployment")
     request = dict(FunctionName=function, RevisionId=current["RevisionId"],
                    Environment={"Variables": variables},
                    Layers=updated_layers(current.get("Layers", []), layer))
@@ -97,10 +127,12 @@ def deploy(function, supplied, layer=None, archive=None):
     with tempfile.TemporaryDirectory() as directory:
         with tempfile.NamedTemporaryFile(dir=directory, mode="w", encoding="utf-8", delete=False) as stream:
             json.dump(request, stream)
-        updated = aws("update-function-configuration", "--cli-input-json", "file://" + stream.name,
-                      "--query", "RevisionId", "--output", "json")
+        aws("update-function-configuration", "--cli-input-json", "file://" + stream.name,
+            "--query", "RevisionId", "--output", "json")
     aws("wait", "function-updated-v2", "--function-name", function)
-    aws("update-function-code", "--function-name", function, "--revision-id", updated,
+    settled = aws("get-function-configuration", "--function-name", function, "--output", "json")
+    revision = revision_for_code_upload(current, settled, request)
+    aws("update-function-code", "--function-name", function, "--revision-id", revision,
         "--zip-file", "fileb://" + str(archive.resolve()), "--publish",
         "--query", "Version", "--output", "json")
     aws("wait", "function-updated-v2", "--function-name", function)
