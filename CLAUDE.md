@@ -1,5 +1,25 @@
 # CLAUDE.md
 
+## Current rating work
+
+See `docs/RATING_V2.md` for the audited rating architecture, assumptions, and
+migration/rollback procedure. The skill model is the only production rating
+system and shares the queue table by default. An existing dedicated ratings
+table can still be selected with `RATING_TABLE`. Old setup examples below are historical.
+Do not deploy or push changes
+unless the user authorizes it. Local verification is supported:
+
+```bash
+python -m pip install -r requirements-testing.txt
+python -m pytest tests -q
+python -m pytest tests_rating -q
+```
+
+Run these suites separately. The historical suite mocks libraries and explicitly
+selects reference paths in its test harness; it is not a production mode. The
+tests_rating suite runs the actual default with no opt-in environment variable.
+Rating experiments use `python -m tools.benchmark_ratings` and never require AWS.
+
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Project Overview

@@ -1,3 +1,9 @@
+# CoD 8s skill-rating overhaul
+
+Solo 4v4 uses public SR and one prediction for the two drafted teams. Everybody starts at 350. Each winner earns the same amount and each opponent loses that amount. Players appear in rank order after game one. Premade teams have a separate rating model and leaderboard.
+
+For a fresh season, the bot stores ratings and match receipts in its existing queue table. Production uses `QueueTableProd` and development uses `QueueTable`. An installation already using a dedicated ratings table can keep its `RATING_TABLE` setting. See the [solo scoring rules](docs/RATING_V2.md#solo-4v4), [rollout and rollback procedure](docs/RATING_V2.md#storage-migration-deployment-and-rollback) and [earlier joint-model validation](docs/VALIDATION.md).
+
 # Discord Lambda Py
 A template for Discord bot creation using AWS Lambda and API Gateway. This project attempts to offer similar functionality as the [`slash-create`](https://github.com/Snazzah/slash-create) JavaScript library but in a serverless, Python environment.
 

@@ -102,10 +102,11 @@ def test_start_match_saves_hosts_before_displaying_maps(
     record = queue_record_waiting
     players = [f"p{i}" for i in range(8)]
     record.queue = players.copy()
+    mock_interaction.user_id = players[0]
     dao = mocker.patch.object(QueueManager, "queue_dao")
     dao.get_queue.return_value = record
     saved = []
-    dao.put_queue.side_effect = lambda current: saved.append(deepcopy(current)) or {"ok": True}
+    dao.put_queue.side_effect = lambda current, *, finalize_draft: saved.append(deepcopy(current)) or {"ok": True}
     mocker.patch.object(QueueManager, "findMinSRDiff", return_value=players[:2])
     mocker.patch.object(QueueManager, "use_average_sr", return_value=[
         [SimpleNamespace(player_id=p) for p in players[:4]],
@@ -116,6 +117,7 @@ def test_start_match_saves_hosts_before_displaying_maps(
 
     embeds, _ = QueueManager.start_match(mock_interaction, record.queue_id, autopick)
 
+    assert dao.put_queue.call_args.kwargs["finalize_draft"] is autopick
     assert saved[0].map_hosts == ["p7", "p3", "p0"]
     for map_name, host in zip(record.maps, record.map_hosts):
         assert f"{map_name} — Host: <@{host}>" in embeds[0].desc

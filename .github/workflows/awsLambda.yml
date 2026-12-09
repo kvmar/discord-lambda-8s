@@ -5,12 +5,40 @@ on:
     branches: [dev]
   workflow_dispatch:
 
+concurrency:
+  group: deploy-DiscordApiLambda
+  cancel-in-progress: false
+
 jobs:
-  upload_deps:
+  validate_rating_storage:
+    name: Validate required rating storage
     environment: DEV
     if: github.repository != 'jaARke/discord-lambda-py'
-    name: Upload Dependencies
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v1
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+      - name: Check rating table before deployment
+        env:
+          BOT_ENV: DEV
+          RATING_TABLE: ${{ vars.RATING_TABLE }}
+          RATING_SEASON: ${{ vars.RATING_SEASON }}
+          RATING_SOLO_SEASON: ${{ vars.RATING_SOLO_SEASON }}
+        run: python -m tools.deploy_lambda DiscordApiLambda
+
+  upload_deps:
+    needs: validate_rating_storage
+    environment: DEV
+    if: github.repository != 'jaARke/discord-lambda-py'
+    outputs:
+      layer_arn: ${{ steps.publish.outputs.layer_arn }}
+    name: Upload Dependencies
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Checkout
@@ -29,12 +57,12 @@ jobs:
           python-version: 3.9
 
       - name: Upload Dependencies
+        id: publish
         env:
           release_bucket: discord-api-dep
           release_bucket_uri: s3://discord-api-dep
           release_id: deps.zip
           release_layer: discordapideps
-          function_name: DiscordApiLambda
           APP_ID: ${{ secrets.APP_ID }}
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
@@ -53,21 +81,11 @@ jobs:
 
           echo "Uploading $release_id to $release_bucket_uri"
           aws s3 cp $release_id $release_bucket_uri
-          aws lambda publish-layer-version --layer-name $release_layer  --content S3Bucket=$release_bucket,S3Key=$release_id --compatible-runtimes python3.9
+          layer_arn=$(aws lambda publish-layer-version --layer-name "$release_layer" --content "S3Bucket=$release_bucket,S3Key=$release_id" --compatible-runtimes python3.9 --query LayerVersionArn --output text)
+          echo "layer_arn=$layer_arn" >> "$GITHUB_OUTPUT"
 
-          # Get the previous layer version number
-          prev_layer_version=$(aws lambda list-layer-versions --layer-name $release_layer --query 'LayerVersions[1].Version' --output text)
-
-          # Delete the previous layer version
-          aws lambda delete-layer-version --layer-name $release_layer --version-number $prev_layer_version
-
-          # Get the new layer version ARN
-          layer_arn=$(aws lambda list-layer-versions --layer-name $release_layer --query 'LayerVersions[0].LayerVersionArn' --output text)
-
-          # Update the lambda function to use the new layer
-          aws lambda update-function-configuration --function-name $function_name --layers $layer_arn
-  
   upload_source:
+    needs: [validate_rating_storage, upload_deps]
     environment: DEV
     if: github.repository != 'jaARke/discord-lambda-py'
     name: Upload Source
@@ -77,28 +95,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v2
       
-      - name: zip
-        uses: montudor/action-zip@v0.1.0
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v1
         with:
-          args: zip -qq -r ./bundle.zip ./
-        
-      - name: default deploy
-        uses: appleboy/lambda-action@master
-        with:
-          aws_access_key_id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws_secret_access_key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws_region: us-east-1
-          function_name: DiscordApiLambda
-          zip_file: bundle.zip
-          environment: 
-            APP_ID=${{ secrets.APP_ID }},
-            PUBLIC_KEY=${{ secrets.PUBLIC_KEY }},
-            BOT_TOKEN=${{ secrets.BOT_TOKEN }},
-            BOT_ENV=${{ secrets.BOT_ENV }},
-            VENMO_TOKEN=${{ secrets.VENMO_TOKEN }}
-            # Add your environment variables below in the same format as above
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
 
+      - name: Package tracked source
+        run: git archive --format=zip --output=bundle.zip HEAD
 
-      
-
-      
+      - name: Deploy source and dependency layer
+        env:
+          PUBLISHED_LAYER: ${{ needs.upload_deps.outputs.layer_arn }}
+          APP_ID: ${{ secrets.APP_ID }}
+          PUBLIC_KEY: ${{ secrets.PUBLIC_KEY }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          BOT_ENV: DEV
+          VENMO_TOKEN: ${{ secrets.VENMO_TOKEN }}
+          RATING_TABLE: ${{ vars.RATING_TABLE }}
+          RATING_SEASON: ${{ vars.RATING_SEASON }}
+          RATING_SOLO_SEASON: ${{ vars.RATING_SOLO_SEASON }}
+        run: python -m tools.deploy_lambda DiscordApiLambda --layer "$PUBLISHED_LAYER" --archive bundle.zip
