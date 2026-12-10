@@ -120,6 +120,88 @@ def test_stale_and_duplicate_draft_pick_rejected(database,match,monkeypatch):
     assert database[2].get_queue('g','q').team_1==['0']
 
 
+def open_solo_lobby(queues, match, roster):
+    match.clear_queue()
+    match.queue = roster.copy()
+    match.waitlist = []
+    match.map_set = ["Map A", "Map B", "Map C"]
+    queues.put_queue(match)
+
+
+@pytest.mark.parametrize("count", [8, 9, 12])
+def test_captains_pick_from_entire_queue_and_only_eight_get_rated(database, match, count):
+    import core.QueueManager as qm
+    from core.RatingService import commit_result
+    from dao.PlayerDao import PlayerDao, PlayerRecord
+
+    _, store, queues = database
+    roster = [str(i) for i in range(count)]
+    open_solo_lobby(queues, match, roster)
+    players = PlayerDao()
+    for pid in roster:
+        players.put_player(PlayerRecord("g", pid, f"Player {pid}"))
+
+    inter = MagicMock(guild_id="g", user_id=roster[-1])
+    _, controls = qm.start_match(inter, "q", autopick=False)
+    draft = queues.get_queue("g", "q")
+    caps = [draft.team_1[0], draft.team_2[0]]
+    available = [pid for pid in reversed(roster) if pid not in caps]
+    buttons = {button["label"]: button["custom_id"]
+               for row in controls for button in row.components if not button["disabled"]}
+    assert all(f"Player {pid}" in buttons for pid in available)
+    assert draft.rating_quote is None
+
+    if count > 8:
+        inter.user_id = available[-1]
+        inter.custom_id = f"cancel_match_custom_id#q#{draft.match_id}"
+        assert qm.cancel_match(inter, "q") is not None
+
+    pick_order = [caps[0], caps[1], caps[1], caps[0], caps[0], caps[1]]
+    for pid, captain in zip(available[:6], pick_order):
+        inter.user_id = captain
+        inter.custom_id = buttons[f"Player {pid}"]
+        assert qm.player_pick(inter, "q") is not None
+
+    ready = queues.get_queue("g", "q")
+    selected = set(caps + available[:6])
+    assert len(ready.team_1) == len(ready.team_2) == 4
+    assert set(ready.team_1 + ready.team_2) == selected
+    assert len(ready.map_hosts) == len(ready.maps) == 3
+    assert set(ready.map_hosts) <= selected
+    assert ready.rating_quote["fingerprint"] == store.fingerprint("solo", ready.team_1, ready.team_2)
+
+    if count > 8:
+        inter.user_id = available[-1]
+        inter.custom_id = f"cancel_match_custom_id#q#{ready.match_id}"
+        assert qm.cancel_match(inter, "q") is None
+        assert not queues.get_queue("g", "q").cancel_votes
+
+    assert commit_result(ready, "A", store)[0]
+    receipt = store.receipt("g", ready.match_id)
+    assert set(receipt["player_results"]) == selected
+    state, _ = store.load("g")
+    assert all(state.summary(pid)["games"] == int(pid in selected) for pid in roster)
+
+
+@pytest.mark.parametrize("roster, starter, autopick", [
+    (list("0123456"), "0", False),
+    (list("0123456780"), "0", False),
+    (list("012345678"), "outsider", False),
+    (list("012345678"), "0", True),
+])
+def test_invalid_start_leaves_queue_intact(database, match, roster, starter, autopick):
+    import core.QueueManager as qm
+
+    queues = database[2]
+    open_solo_lobby(queues, match, roster)
+    inter = MagicMock(guild_id="g", user_id=starter)
+    assert qm.start_match(inter, "q", autopick=autopick) is None
+    saved = queues.get_queue("g", "q")
+    assert saved.version == match.version
+    assert saved.queue == roster
+    assert saved.match_id is None
+
+
 def test_pagination_and_rank_icons_preserved(database,monkeypatch):
     import core.LeaderboardManager as lm
     monkeypatch.setattr(lm,'build_leaderboard_entries',lambda guild:[dict(medal=f'#{i}',rank_emoji='<:Gold:1367281171729354812>',
