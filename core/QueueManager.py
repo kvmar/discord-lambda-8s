@@ -22,6 +22,7 @@ leave_waitlist_custom_id = "leave_waitlist"
 start_queue_custom_id = "start_queue"
 auto_pick_custom_id = "auto_pick"
 player_pick_custom_id = "player_pick"
+draft_page_custom_id = "draft_page"
 cancel_match_custom_id = "cancel_match"
 team_1_won_custom_id = "team_1_won"
 team_2_won_custom_id = "team_2_won"
@@ -236,7 +237,10 @@ def promote_waitlist(record: QueueRecord):
 
 def start_match(inter: Interaction, queue_id: str, autopick: bool):
     response = queue_dao.get_queue(guild_id=inter.guild_id, queue_id=queue_id)
-    if response.team_1 or response.team_2 or len(response.queue) != 8 or len(set(response.queue)) != 8:
+    pool_size = len(response.queue)
+    if response.team_1 or response.team_2 or len(set(response.queue)) != pool_size:
+        return None
+    if pool_size < 8 or (autopick and pool_size != 8):
         return None
     if inter.user_id not in response.queue:
         return None
@@ -275,7 +279,11 @@ def start_match(inter: Interaction, queue_id: str, autopick: bool):
     response.maps.append(map_picks[0])
     response.maps.append(map_picks[1])
     response.maps.append(map_picks[2])
-    assign_map_hosts(response)
+    if pool_size == 8:
+        assign_map_hosts(response)
+    else:
+        # Wait for the final pick so a player sitting out cannot be assigned to host.
+        response.map_hosts = []
 
     resp = queue_dao.put_queue(response, finalize_draft=autopick)
 
@@ -601,6 +609,12 @@ def player_pick(inter: Interaction, queue_id: str):
     else:
         response.team_2.append(player)
 
+    if len(response.team_1) == 4 and len(response.team_2) == 4 and len(response.queue) > 8:
+        playing = set(response.team_1 + response.team_2)
+        response.queue = []
+        response.cancel_votes = [voter for voter in response.cancel_votes if voter in playing]
+        assign_map_hosts(response)
+
     resp = queue_dao.put_queue(response, finalize_draft=True)
 
     if resp is not None:
@@ -613,7 +627,7 @@ def player_pick(inter: Interaction, queue_id: str):
     return None
 
 
-def update_queue_embed(record: QueueRecord) -> ([Embedding], [Components]):
+def update_queue_embed(record: QueueRecord, draft_page: int = 0) -> ([Embedding], [Components]):
     if getattr(record, "is_team_queue", False) and len(record.team_1) == 0:
         import core.TeamManager as TeamManager
         return TeamManager.build_team_pool_embed(record.guild_id, record.queue_id)
@@ -640,9 +654,14 @@ def update_queue_embed(record: QueueRecord) -> ([Embedding], [Components]):
             return [embed], [component]
 
         queue_str = ""
-        for user in record.queue:
+        for index, user in enumerate(record.queue):
             player_data = player_dao.get_player(record.guild_id, user)
-            queue_str = queue_str + str(player_data.get_rank_emoji()) + player_data.player_name + player_data.get_streak() + "\n"
+            line = f"{player_data.get_rank_emoji()}{player_data.player_name}{player_data.get_streak()}\n"
+            # Leave room in the 4,096-character embed for the count and links.
+            if len((queue_str + line).encode("utf-16-le")) // 2 > 3800:
+                queue_str += f"… and {len(record.queue) - index} more\n"
+                break
+            queue_str += line
         leaderboard_str = f"📊 Use /leaderboard • [Results](https://discord.com/channels/{record.guild_id}/{record.result_channel_id})"
         embed = Embedding(
             title=f"🎮 Queue {record.queue_id}",
@@ -654,14 +673,10 @@ def update_queue_embed(record: QueueRecord) -> ([Embedding], [Components]):
         component.add_button("Join queue", f"join_queue_custom_id#{record.queue_id}", False, 1)
         component.add_button("Leave queue", f"leave_queue_custom_id#{record.queue_id}", False, 4)
 
-        if len(record.queue) >= 8:
-            component.add_button("Start queue", f"start_queue_custom_id#{record.queue_id}", False, 3)
-            component.add_button("Auto pick", f"auto_pick_custom_id#{record.queue_id}", False, 3)
-            component.add_button("Start Bracket", f"start_bracket#{record.queue_id}", False, 3)
-        else:
-            component.add_button("Start queue", f"start_queue_custom_id#{record.queue_id}", True, 3)
-            component.add_button("Auto pick", f"auto_pick_custom_id#{record.queue_id}", True, 3)
-            component.add_button("Start Bracket", f"start_bracket#{record.queue_id}", True, 3)
+        pool_size = len(record.queue)
+        component.add_button("Start queue", f"start_queue_custom_id#{record.queue_id}", pool_size < 8, 3)
+        component.add_button("Auto pick", f"auto_pick_custom_id#{record.queue_id}", pool_size != 8, 3)
+        component.add_button("Start Bracket", f"start_bracket#{record.queue_id}", pool_size < 8, 3)
 
         return [embed], [component]
     elif len(record.team_1) != 4 or len(record.team_2) != 4:
@@ -688,7 +703,7 @@ def update_queue_embed(record: QueueRecord) -> ([Embedding], [Components]):
             color=0x7c3aed,
         )
 
-        components = get_player_pick_btns(record, record.queue_id)
+        components = get_player_pick_btns(record, draft_page)
         return [embed], components
     elif len(record.team_1) == 4 and len(record.team_2) == 4:
         if getattr(record, "is_team_queue", False):
@@ -739,40 +754,36 @@ def update_queue_embed(record: QueueRecord) -> ([Embedding], [Components]):
 
 
 
-def get_player_pick_btns(record, queue_id: str):
-    cmpt_idx = 0
+def get_player_pick_btns(record, page: int = 0):
+    # Four rows of candidates leave one row for navigation and cancellation.
+    page_size = 20
+    captains = {record.team_1[0], record.team_2[0]}
+    candidates = [user for user in record.queue if user not in captains]
+    last_page = max(0, (len(candidates) - 1) // page_size)
+    page = max(0, min(page, last_page))
+    start = page * page_size
+    visible = candidates[start:start + page_size]
+    picked = set(record.team_1 + record.team_2)
 
-    component_list = list()
-    component = Components()
+    rows = []
+    for index in range(0, len(visible), 5):
+        row = Components()
+        for user in visible[index:index + 5]:
+            player = player_dao.get_player(record.guild_id, user)
+            pick_id = result_button_id(f"{player_pick_custom_id}#{user}", record)
+            row.add_button(player.player_name, pick_id, user in picked, 2)
+        rows.append(row)
 
-    picks = record.team_1 + record.team_2
+    controls = Components()
+    if last_page:
+        for label, target in (("Previous", page - 1), ("Next", page + 1)):
+            page_id = f"{draft_page_custom_id}#{target}#{record.queue_id}#{record.match_id or ''}"
+            controls.add_button(label, page_id, not 0 <= target <= last_page, 2)
+    cancel_id = result_button_id(cancel_match_custom_id, record)
+    controls.add_button(f"Cancel Match - {len(record.cancel_votes)}", cancel_id, False, 4)
+    rows.append(controls)
+    return rows
 
-    for user in record.queue:
-        player_data = player_dao.get_player(record.guild_id, user)
-        if cmpt_idx == 4:
-            component_list.append(component)
-            component = Components()
-            cmpt_idx = 0
-        if user == record.team_1[0] or user == record.team_2[0]:
-            print("Skipping creating a cap button")
-            continue
-        elif user in picks:
-            component.add_button(player_data.player_name, result_button_id(f'{player_pick_custom_id}#{player_data.player_id}',record), True, 2)
-        else:
-            component.add_button(player_data.player_name, result_button_id(f'{player_pick_custom_id}#{player_data.player_id}',record), False, 2)
-        cmpt_idx = cmpt_idx + 1
-
-    if (cmpt_idx == 4):
-        component_list.append(component)
-        component = Components()
-        cmpt_idx = 0
-
-    component.add_button(f"Cancel Match - {len(record.cancel_votes)}", result_button_id("cancel_match_custom_id",record), False, 4)
-
-    if cmpt_idx < 4:
-        component_list.append(component)
-
-    return component_list
 
 def update_message_id(guild_id, msg_id, channel_id, queue_id):
     response = queue_dao.get_queue(guild_id=guild_id, queue_id=queue_id)

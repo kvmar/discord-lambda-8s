@@ -58,6 +58,8 @@ def button_flow_tree(interaction: Interaction):
     start_queue_button(interaction.guild_id, interaction, False)
   elif QueueManager.auto_pick_custom_id in interaction.custom_id:
     start_queue_button(interaction.guild_id, interaction, True)
+  elif interaction.custom_id.startswith(QueueManager.draft_page_custom_id + "#"):
+    draft_page_button(interaction)
   elif QueueManager.player_pick_custom_id in interaction.custom_id:
     player_pick_button(interaction.guild_id, interaction)
   elif QueueManager.team_1_won_custom_id in interaction.custom_id:
@@ -169,6 +171,19 @@ def start_queue_button(guild_id: str, inter: Interaction, autopick: bool):
   for user in record.team_2:
     print(f"Moving team 2 user: {user} to: {record.team_2_channel_id}")
     inter.move_member(guild_id=inter.guild_id, channel_id=record.team_2_channel_id, user_id=user)
+
+
+def draft_page_button(inter: Interaction):
+  _, page, queue_id, match_id = inter.custom_id.split("#")
+  record = queue_dao.get_queue_or_none(inter.guild_id, queue_id)
+  if (record is None or (record.match_id or "") != match_id or
+      not record.team_1 or not record.team_2 or
+      (len(record.team_1) == 4 and len(record.team_2) == 4)):
+    inter.send_followup(content="This draft is over.", ephemeral=True)
+    return
+
+  embeds, components = QueueManager.update_queue_embed(record, draft_page=int(page))
+  inter.send_followup(embeds=embeds, components=components, ephemeral=True)
 
 
 def player_pick_button(guild_id, inter):

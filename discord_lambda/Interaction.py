@@ -269,9 +269,9 @@ class Interaction:
         except Exception as e:
             print(f"Unable to move user: {e}")
 
-    def send_followup(self, content: str = None, embeds: list[Embedding] = None, ephemeral: bool = True) -> None:
+    def send_followup(self, content: str = None, embeds: list[Embedding] = None, ephemeral: bool = True, components: list[Components] = None) -> None:
         try:
             followup_url = f"https://discord.com/api/v10/webhooks/{self.app_id}/{self.token}"
-            requests.post(followup_url, json=self.__create_channel_message(content, embeds, ephemeral)).raise_for_status()
+            requests.post(followup_url, json=self.__create_channel_message(content, embeds, ephemeral, components)).raise_for_status()
         except Exception as e:
             raise Exception(f"Unable to send followup: {e}")
